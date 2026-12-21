@@ -66,8 +66,10 @@ from app.sync_engine import (
     apply_auto_ignore_to_book,
     apply_stub_intro_ignore,
     download_cover,
+    find_and_reset_interrupted_syncs,
     rebuild_book_epub,
     refetch_chapters,
+    resume_interrupted_syncs,
     sync_all_books,
     sync_book,
     sync_progress,
@@ -81,8 +83,16 @@ async def lifespan(_app: FastAPI):
     # Destroy BookSync browser sessions orphaned by a previous run/crash (best effort, non-blocking).
     flaresolverr.configure(get_all_settings())
     cleanup_task = asyncio.create_task(flaresolverr.cleanup_stale_sessions())
+    interrupted = find_and_reset_interrupted_syncs()
+    recovery_task = (
+        asyncio.create_task(resume_interrupted_syncs(interrupted, delay_seconds=3.0))
+        if interrupted
+        else None
+    )
     yield
     sync_scheduler.shutdown()
+    if recovery_task is not None:
+        recovery_task.cancel()
     cleanup_task.cancel()
     await flaresolverr.shutdown()
 

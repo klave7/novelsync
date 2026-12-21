@@ -1409,6 +1409,47 @@ def test_clean_library_preview_and_confirmed_cleanup(tmp_path):
     assert all(p.is_file() for p in paths)  # Active split EPUBs untouched!
 
 
+def test_recover_interrupted_syncs_on_startup(tmp_path, monkeypatch):
+    import asyncio
+    import app.sync_engine as sync_engine
+
+    db_file = tmp_path / "recover.db"
+    out_dir = tmp_path / "out"
+    init_db(db_file)
+    update_settings({"output_dir": str(out_dir), "request_delay_ms": "10"}, db_path=db_file)
+
+    with db_session(db_file) as conn:
+        bid = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, status, created_at)
+            VALUES (?, 'RoyalRoad', 'Super Supportive', 'Sleyca', 'syncing', '2026-01-01T00:00:00Z')
+            """,
+            (SAMPLE_BOOK_URL,),
+        ).lastrowid
+
+    # Startup recovery resets stuck 'syncing' -> 'idle' immediately
+    interrupted = sync_engine.find_and_reset_interrupted_syncs(db_path=db_file)
+    assert [b["id"] for b in interrupted] == [bid]
+    with db_session(db_file) as conn:
+        assert conn.execute("SELECT status FROM books WHERE id = ?", (bid,)).fetchone()["status"] == "idle"
+
+    async def fake_fetch(_client, url: str):
+        if "/chapter/" not in url:
+            return 200, SAMPLE_FICTION_HTML
+        return 200, SAMPLE_CHAPTER_HTML
+
+    monkeypatch.setattr(sync_engine, "fetch_html", fake_fetch)
+
+    results = asyncio.run(
+        sync_engine.resume_interrupted_syncs(interrupted, delay_seconds=0, db_path=db_file)
+    )
+    assert len(results) == 1
+    assert results[0]["status"] == "ok"
+    assert results[0]["downloaded"] >= 2
+    with db_session(db_file) as conn:
+        assert conn.execute("SELECT status FROM books WHERE id = ?", (bid,)).fetchone()["status"] == "idle"
+
+
 
 
 

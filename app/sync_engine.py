@@ -883,6 +883,8 @@ async def sync_book(
     async with lock:
         global_lock = sync_progress.get_global_lock()
         if global_lock.locked():
+            with db_session(db_path) as conn:
+                conn.execute("UPDATE books SET status = 'syncing' WHERE id = ?", (book_id,))
             sync_progress.set_progress(
                 book_id,
                 "queued",
@@ -894,6 +896,8 @@ async def sync_book(
 
         async with global_lock:
             if await sync_progress.wait_if_paused(book_id, is_manual=is_manual) or sync_progress.is_cancelled(book_id):
+                with db_session(db_path) as conn:
+                    conn.execute("UPDATE books SET status = 'idle' WHERE id = ?", (book_id,))
                 sync_progress.clear(book_id)
                 sync_progress.clear_cancel(book_id)
                 sync_progress.clear_pause(book_id)
@@ -1588,4 +1592,44 @@ async def sync_all_books(
         res = await sync_book(bid, db_path=db_path, is_manual=is_manual)
         results.append(res)
     sync_progress.reset_cancel_all()
+    return results
+
+
+def find_and_reset_interrupted_syncs(db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """
+    Find any books left in status='syncing' from a container restart/crash/update,
+    reset their DB status to 'idle' immediately so the UI is never stuck, and return them.
+    """
+    with db_session(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, title FROM books WHERE status = 'syncing' ORDER BY id ASC"
+        ).fetchall()
+        interrupted = [dict(r) for r in rows]
+        if interrupted:
+            conn.execute("UPDATE books SET status = 'idle' WHERE status = 'syncing'")
+    return interrupted
+
+
+async def resume_interrupted_syncs(
+    interrupted: List[Dict[str, Any]],
+    delay_seconds: float = 3.0,
+    db_path: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
+    """Wait briefly for startup to finish, then sequentially resume any interrupted book syncs."""
+    if not interrupted:
+        return []
+    titles = ", ".join(b["title"] for b in interrupted)
+    add_log(
+        f"Recovered {len(interrupted)} interrupted sync(s) after restart — resuming automatically: {titles}",
+        level="info",
+        db_path=db_path,
+    )
+    if delay_seconds > 0:
+        await asyncio.sleep(delay_seconds)
+    results: List[Dict[str, Any]] = []
+    for b in interrupted:
+        if sync_progress.is_cancel_all():
+            break
+        res = await sync_book(b["id"], db_path=db_path, is_manual=True)
+        results.append(res)
     return results
