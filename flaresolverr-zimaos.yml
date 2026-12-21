@@ -1,0 +1,46 @@
+# FlareSolverr for ZimaOS — import via App Store > Custom Install > Import (Docker Compose).
+# After it starts, set NovelOrbit > Settings > FlareSolverr URL to http://<ZIMAOS_IP>:8191
+name: flaresolverr
+services:
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    restart: unless-stopped
+    ports:
+      - target: 8191
+        published: "8191"
+        protocol: tcp
+    environment:
+      - LOG_LEVEL=info
+      - TZ=America/Denver
+      - CAPTCHA_SOLVER=none
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    x-casaos:
+      envs:
+        - container: LOG_LEVEL
+          description:
+            en_us: Log level (info or debug)
+        - container: TZ
+          description:
+            en_us: Timezone
+      ports:
+        - container: "8191"
+          description:
+            en_us: FlareSolverr API port
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: flaresolverr
+  author: Self
+  category: Utilities
+  description:
+    en_us: Proxy server that solves Cloudflare challenges for NovelOrbit.
+  icon: https://raw.githubusercontent.com/FlareSolverr/FlareSolverr/master/resources/flaresolverr_logo.png
+  index: /
+  port_map: "8191"
+  title:
+    en_us: FlareSolverr

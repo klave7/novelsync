@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app.config import COVERS_DIR
+from app.config import COVERS_DIR, FLARESOLVERR_TIMEOUT_MS, FLARESOLVERR_URL
 from app.database import (
     add_log,
     db_session,
@@ -67,12 +67,75 @@ def _build_headers(user_agent: str) -> Dict[str, str]:
     }
 
 
+def apply_flaresolverr_setting(settings: Dict[str, str]) -> None:
+    """Point fetch_html at the FlareSolverr URL from Settings (empty = disabled)."""
+    global FLARESOLVERR_URL, _flaresolverr_session
+    url = (settings.get("flaresolverr_url") or "").strip().rstrip("/")
+    if url != FLARESOLVERR_URL:
+        FLARESOLVERR_URL = url
+        _flaresolverr_session = None
+
+
+_flaresolverr_session: Optional[str] = None
+_flaresolverr_lock = asyncio.Lock()
+
+
+async def _flaresolverr_request(payload: Dict[str, Any]) -> Dict[str, Any]:
+    async with httpx.AsyncClient(timeout=FLARESOLVERR_TIMEOUT_MS / 1000 + 15) as fs:
+        resp = await fs.post(f"{FLARESOLVERR_URL}/v1", json=payload)
+    try:
+        return resp.json()
+    except ValueError:
+        raise BotProtectionError(
+            f"FlareSolverr returned an invalid response (HTTP {resp.status_code})."
+        )
+
+
+async def _fetch_via_flaresolverr(url: str) -> Tuple[int, str]:
+    """Fetch a page through FlareSolverr, reusing one browser session for speed."""
+    global _flaresolverr_session
+    async with _flaresolverr_lock:
+        if not _flaresolverr_session:
+            try:
+                data = await _flaresolverr_request({"cmd": "sessions.create"})
+                _flaresolverr_session = data.get("session")
+            except httpx.HTTPError:
+                _flaresolverr_session = None  # fall back to sessionless requests
+
+    payload: Dict[str, Any] = {
+        "cmd": "request.get",
+        "url": url,
+        "maxTimeout": FLARESOLVERR_TIMEOUT_MS,
+    }
+    if _flaresolverr_session:
+        payload["session"] = _flaresolverr_session
+    try:
+        data = await _flaresolverr_request(payload)
+    except httpx.HTTPError as exc:
+        raise BotProtectionError(
+            f"Could not reach FlareSolverr at {FLARESOLVERR_URL}: {exc}"
+        )
+
+    if data.get("status") != "ok":
+        message = data.get("message", "unknown error")
+        if "session" in message.lower():
+            _flaresolverr_session = None  # session expired; recreate next call
+        raise BotProtectionError(f"FlareSolverr failed to solve the challenge: {message}")
+
+    solution = data.get("solution", {})
+    return int(solution.get("status", 200)), solution.get("response", "")
+
+
 async def fetch_html(client: httpx.AsyncClient, url: str) -> Tuple[int, str]:
+    # When FlareSolverr is configured, route page fetches through it so Cloudflare's
+    # challenge is solved by a real browser. Cover images still use the plain client.
+    if FLARESOLVERR_URL:
+        return await _fetch_via_flaresolverr(url)
     resp = await client.get(url, follow_redirects=True)
     if resp.headers.get("cf-mitigated") == "challenge":
         raise BotProtectionError(
             f"Cloudflare requires verification for this page (HTTP {resp.status_code}). "
-            "The site must permit automated access for NovelOrbit to fetch it."
+            "Set FLARESOLVERR_URL to route requests through FlareSolverr."
         )
     return resp.status_code, resp.text
 
@@ -269,6 +332,7 @@ async def add_book_from_url(
 
     settings = get_all_settings(db_path)
     headers = _build_headers(settings["user_agent"])
+    apply_flaresolverr_setting(settings)
 
     async with httpx.AsyncClient(headers=headers, timeout=30.0) as client:
         status, html_text = await fetch_html(client, normalized_url)
@@ -360,6 +424,7 @@ async def sync_book(
 
         settings = get_all_settings(db_path)
         headers = _build_headers(settings["user_agent"])
+        apply_flaresolverr_setting(settings)
         delay_sec = max(0.2, int(settings.get("request_delay_ms", "1200")) / 1000.0)
         parse_options = {
             "remove_author_notes": settings.get("remove_author_notes", "true").lower() == "true",

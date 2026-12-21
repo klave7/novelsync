@@ -9,6 +9,8 @@ services:
       - TZ=America/Denver
       - DATA_DIR=/data
       - OUTPUT_DIR=/output
+      # Optional default; can also be set in Settings > FlareSolverr URL
+      # - FLARESOLVERR_URL=http://10.16.0.10:8191
     volumes:
       # Persistent SQLite database & downloaded cover art
       - ./data:/data

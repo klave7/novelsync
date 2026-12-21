@@ -483,6 +483,7 @@ async function loadSettings() {
     document.getElementById("set_remove_author_notes").checked =
       s.remove_author_notes === "true";
     document.getElementById("set_remove_watermarks").checked = s.remove_watermarks === "true";
+    document.getElementById("set_flaresolverr_url").value = s.flaresolverr_url || "";
     document.getElementById("set_user_agent").value = s.user_agent || "";
     document.getElementById("settingsNextSync").textContent = data.next_sync_at
       ? formatDate(data.next_sync_at)
@@ -784,6 +785,7 @@ document.addEventListener("DOMContentLoaded", () => {
       request_delay_ms: document.getElementById("set_request_delay_ms").value || "1200",
       remove_author_notes: String(document.getElementById("set_remove_author_notes").checked),
       remove_watermarks: String(document.getElementById("set_remove_watermarks").checked),
+      flaresolverr_url: document.getElementById("set_flaresolverr_url").value.trim(),
       user_agent: document.getElementById("set_user_agent").value.trim(),
     };
     try {
