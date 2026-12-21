@@ -919,7 +919,13 @@ function populateBookSettingsForm(book) {
   // Populate Start / Finish chapter dropdowns with the full chapter list
   populateChapterRangeSelects(book);
 
-  document.getElementById("bs_split_every_n_chapters").value = ov.split_every_n_chapters || "";
+  const splitNInput = document.getElementById("bs_split_every_n_chapters");
+  splitNInput.value = ov.split_every_n_chapters || "";
+  const globalSplitN = Number(state.globalSettings.split_every_n_chapters || eff.split_every_n_chapters || 0);
+  splitNInput.placeholder =
+    globalSplitN > 0
+      ? `Inherit Global (${globalSplitN} chapters per volume)`
+      : "Inherit Global (off — enter e.g. 40 or 50)";
   document.getElementById("bs_custom_css").value = ov.custom_css || "";
   document.getElementById("bs_site_spam_terms").value = ov.site_spam_terms || "";
   document.getElementById("bs_custom_remove_selectors").value = ov.custom_remove_selectors || "";
@@ -1100,8 +1106,10 @@ async function loadSettings() {
       s.auto_rebuild_on_ignore === "true";
     document.getElementById("set_download_on_add").checked = s.download_on_add === "true";
     document.getElementById("set_split_by_book").checked = s.split_by_book === "true";
+    document.getElementById("set_split_every_n_chapters").value = s.split_every_n_chapters || "0";
     document.getElementById("set_ignore_stub_intro_chapters").checked =
       s.ignore_stub_intro_chapters === "true";
+    document.getElementById("set_hold_epub_updates").checked = s.hold_epub_updates === "true";
     document.getElementById("set_epub_language").value = s.epub_language || "en";
     document.getElementById("set_include_info_page").checked = s.include_info_page !== "false";
     document.getElementById("set_include_cover").checked = s.include_cover !== "false";
@@ -1978,9 +1986,13 @@ document.addEventListener("DOMContentLoaded", () => {
       ),
       download_on_add: String(document.getElementById("set_download_on_add").checked),
       split_by_book: String(document.getElementById("set_split_by_book").checked),
+      split_every_n_chapters: String(
+        Math.max(0, Number(document.getElementById("set_split_every_n_chapters").value || 0))
+      ),
       ignore_stub_intro_chapters: String(
         document.getElementById("set_ignore_stub_intro_chapters").checked
       ),
+      hold_epub_updates: String(document.getElementById("set_hold_epub_updates").checked),
       epub_language: document.getElementById("set_epub_language").value.trim() || "en",
       include_info_page: String(document.getElementById("set_include_info_page").checked),
       include_cover: String(document.getElementById("set_include_cover").checked),

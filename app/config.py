@@ -41,6 +41,7 @@ DEFAULT_SETTINGS = {
     "custom_regex_removals": "",
     "auto_rebuild_on_ignore": "true",
     "split_by_book": "false",
+    "split_every_n_chapters": "0",
     "ignore_stub_intro_chapters": "false",
     "hold_epub_updates": "false",
     "auto_ignore_enabled": "false",

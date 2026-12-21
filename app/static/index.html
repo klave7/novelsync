@@ -498,6 +498,15 @@
             <input type="checkbox" id="set_ignore_stub_intro_chapters" name="ignore_stub_intro_chapters" />
             <label for="set_ignore_stub_intro_chapters">Auto-ignore detected stubbed book intro / preview chapters by default</label>
           </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_hold_epub_updates" name="hold_epub_updates" />
+            <label for="set_hold_epub_updates">Hold EPUB updates while reading by default (archive chapters to DB only until manual rebuild)</label>
+          </div>
+          <div class="form-group" style="margin-top:12px;">
+            <label for="set_split_every_n_chapters">Default Split EPUB Every N Chapters (0 = off)</label>
+            <input type="number" id="set_split_every_n_chapters" name="split_every_n_chapters" class="input" min="0" step="1" placeholder="0 (off)" />
+            <small class="help-text">Default chunk size for books that inherit Global splitting (can be overridden per book).</small>
+          </div>
           <div class="form-row-2" style="margin-top:12px;">
             <div class="form-group" style="margin-bottom:0;">
               <label for="set_epub_language">Default EPUB Language</label>
