@@ -1,0 +1,16 @@
+services:
+  novelorbit:
+    build: .
+    container_name: novelorbit
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - TZ=America/Denver
+      - DATA_DIR=/data
+      - OUTPUT_DIR=/output
+    volumes:
+      # Persistent SQLite database & downloaded cover art
+      - ./data:/data
+      # Point the left side to your BookOrbit library folder!
+      - ./output:/output

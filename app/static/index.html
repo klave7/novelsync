@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NovelOrbit — Web Novel to EPUB Sync</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" id="brandHome" role="button" tabindex="0">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+            <circle cx="13" cy="9.5" r="2.5" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">NovelOrbit</div>
+          <div class="brand-sub">RoyalRoad → BookOrbit EPUB Sync</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Main navigation">
+        <button class="nav-tab active" data-view="library">Library</button>
+        <button class="nav-tab" data-view="logs">Activity Logs</button>
+        <button class="nav-tab" data-view="settings">Settings</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button class="btn btn-secondary" id="syncAllBtn" title="Check all books for new chapters">
+          ↻ Sync All
+        </button>
+        <button class="btn btn-primary" id="openAddBookBtn">
+          + Add Book
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Toast notifications -->
+    <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+    <!-- LIBRARY VIEW -->
+    <section id="view-library" class="view active">
+      <div class="stats-bar" id="libraryStats">
+        <div class="stat-card">
+          <div class="stat-label">Monitored Books</div>
+          <div class="stat-value" id="statBooks">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Chapters in EPUBs</div>
+          <div class="stat-value" id="statChapters">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Stub-Protected Archive</div>
+          <div class="stat-value accent-amber" id="statArchived">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Next Daily Sync</div>
+          <div class="stat-value stat-small" id="statNextSync">—</div>
+        </div>
+      </div>
+
+      <div id="bookGrid" class="book-grid"></div>
+
+      <div id="emptyLibrary" class="empty-state hidden">
+        <div class="empty-icon">📚</div>
+        <h2>Your NovelOrbit library is empty</h2>
+        <p>Add a RoyalRoad fiction URL to download chapters, strip author notes &amp; watermarks, protect against Amazon KU stubbing, and sync daily to your BookOrbit folder.</p>
+        <div class="empty-actions">
+          <button class="btn btn-primary" id="emptyAddBookBtn">+ Add Your First Book</button>
+          <button class="btn btn-secondary" id="trySampleBtn">Try Sample: Super Supportive</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- BOOK DETAIL / CHAPTER MANAGER VIEW -->
+    <section id="view-detail" class="view">
+      <div class="detail-nav">
+        <button class="btn btn-ghost" id="backToLibraryBtn">← Back to Library</button>
+      </div>
+
+      <div id="bookDetailHeader" class="detail-header card"></div>
+
+      <div id="detailProgressBanner" class="progress-banner hidden">
+        <div class="progress-banner-top">
+          <span id="detailProgressText">Syncing...</span>
+          <span id="detailProgressCount"></span>
+        </div>
+        <div class="progress-track">
+          <div id="detailProgressFill" class="progress-fill" style="width: 0%"></div>
+        </div>
+      </div>
+
+      <div class="card chapter-manager">
+        <div class="chapter-toolbar">
+          <div class="toolbar-left">
+            <h3>Chapters</h3>
+            <div class="filter-pills" id="chapterFilterPills">
+              <button class="pill active" data-filter="all">All</button>
+              <button class="pill" data-filter="included">In EPUB</button>
+              <button class="pill" data-filter="archived">Stub-Protected</button>
+              <button class="pill" data-filter="ignored">Ignored</button>
+              <button class="pill" data-filter="pending">Pending</button>
+            </div>
+          </div>
+          <div class="toolbar-right">
+            <input type="search" id="chapterSearchInput" class="input input-sm" placeholder="Filter chapters by title..." />
+            <button class="btn btn-secondary btn-sm" id="selectNonStoryBtn" title="Select chapters with titles like Announcement, Hiatus, Patreon, Stub, A/N">
+              Select Non-Story
+            </button>
+          </div>
+        </div>
+
+        <div id="bulkBar" class="bulk-bar hidden">
+          <span id="bulkSelectedCount">0 selected</span>
+          <div class="bulk-actions">
+            <button class="btn btn-warning btn-sm" id="bulkIgnoreBtn">Ignore Selected</button>
+            <button class="btn btn-secondary btn-sm" id="bulkRestoreBtn">Restore Selected</button>
+            <button class="btn btn-ghost btn-sm" id="bulkClearBtn">Clear</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="chapter-table">
+            <thead>
+              <tr>
+                <th class="col-check"><input type="checkbox" id="selectAllChapters" aria-label="Select all" /></th>
+                <th class="col-num">#</th>
+                <th>Chapter Title</th>
+                <th class="col-status">Status</th>
+                <th class="col-words">Words</th>
+                <th class="col-actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="chapterTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ACTIVITY LOGS VIEW -->
+    <section id="view-logs" class="view">
+      <div class="section-header">
+        <h2>Activity Logs</h2>
+        <button class="btn btn-secondary btn-sm" id="refreshLogsBtn">↻ Refresh</button>
+      </div>
+      <div class="card">
+        <div id="logsList" class="logs-list"></div>
+      </div>
+    </section>
+
+    <!-- SETTINGS VIEW -->
+    <section id="view-settings" class="view">
+      <div class="section-header">
+        <h2>Settings</h2>
+      </div>
+
+      <form id="settingsForm" class="settings-grid">
+        <div class="card settings-card">
+          <h3>Output &amp; BookOrbit Integration</h3>
+          <div class="form-group">
+            <label for="set_output_dir">Output Folder (inside container)</label>
+            <input type="text" id="set_output_dir" name="output_dir" class="input" required />
+            <small class="help-text">Mount your BookOrbit books directory to this path in Docker Compose (default: <code>/output</code>).</small>
+          </div>
+          <div class="form-group">
+            <label for="set_output_layout">EPUB Folder Layout</label>
+            <select id="set_output_layout" name="output_layout" class="input">
+              <option value="flat">Flat directory — Book Title.epub</option>
+              <option value="book_folder">Folder per book — Book Title/Book Title.epub + cover.jpg</option>
+              <option value="author_book_folder">Author &amp; Book folders — Author/Book Title/Book Title.epub + cover.jpg</option>
+            </select>
+            <small class="help-text">Matches either BookOrbit's "File as Book" (Flat) or "Folder as Book" structure.</small>
+          </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_auto_rebuild_on_ignore" name="auto_rebuild_on_ignore" />
+            <label for="set_auto_rebuild_on_ignore">Automatically rebuild EPUB when ignoring or restoring chapters</label>
+          </div>
+        </div>
+
+        <div class="card settings-card">
+          <h3>Daily Auto-Sync Schedule</h3>
+          <div class="form-check">
+            <input type="checkbox" id="set_sync_enabled" name="sync_enabled" />
+            <label for="set_sync_enabled">Enable daily automatic check for new chapters</label>
+          </div>
+          <div class="form-group">
+            <label for="set_sync_time">Daily Sync Time (24-hour HH:MM)</label>
+            <input type="time" id="set_sync_time" name="sync_time" class="input" />
+            <small class="help-text">Uses container timezone (set <code>TZ</code> in <code>docker-compose.yml</code>). Next run: <span id="settingsNextSync">—</span></small>
+          </div>
+          <div class="form-group">
+            <label for="set_request_delay_ms">Delay Between Chapter Requests (ms)</label>
+            <input type="number" id="set_request_delay_ms" name="request_delay_ms" class="input" min="300" max="15000" step="100" />
+            <small class="help-text">Polite delay (default 1200 ms) helps avoid RoyalRoad rate-limiting.</small>
+          </div>
+        </div>
+
+        <div class="card settings-card">
+          <h3>Content Cleaning</h3>
+          <div class="form-check">
+            <input type="checkbox" id="set_remove_author_notes" name="remove_author_notes" />
+            <label for="set_remove_author_notes">Strip Author Notes (top &amp; bottom author note boxes)</label>
+          </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_remove_watermarks" name="remove_watermarks" />
+            <label for="set_remove_watermarks">Remove hidden anti-piracy CSS watermarks</label>
+          </div>
+          <div class="form-group">
+            <label for="set_user_agent">HTTP User-Agent</label>
+            <input type="text" id="set_user_agent" name="user_agent" class="input" />
+          </div>
+        </div>
+
+        <div class="card settings-card">
+          <h3>Supported Novel Sites</h3>
+          <div id="supportedSitesList" class="sites-list"></div>
+          <p class="help-text" style="margin-top: 12px;">
+            Parser architecture is modeled after <a href="https://github.com/dteviot/WebToEpub" target="_blank" rel="noopener">dteviot/WebToEpub</a>.
+            Additional site parsers can be dropped into <code>app/parsers/</code> and registered in <code>registry.py</code>.
+          </p>
+        </div>
+
+        <div class="settings-footer">
+          <button type="submit" class="btn btn-primary">Save Settings</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <!-- ADD BOOK MODAL -->
+  <div id="addBookModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="addBookTitle">
+    <div class="modal-backdrop" data-close-modal="addBookModal"></div>
+    <div class="modal-content card">
+      <div class="modal-header">
+        <h3 id="addBookTitle">Add Web Novel Subscription</h3>
+        <button class="icon-btn" data-close-modal="addBookModal" aria-label="Close">✕</button>
+      </div>
+      <form id="addBookForm">
+        <div class="form-group">
+          <label for="bookUrlInput">Novel URL (RoyalRoad fiction or chapter URL)</label>
+          <input
+            type="url"
+            id="bookUrlInput"
+            class="input"
+            placeholder="https://www.royalroad.com/fiction/63759/super-supportive"
+            required
+          />
+          <small class="help-text">
+            Example:
+            <button type="button" class="link-btn" id="fillSampleUrlBtn">
+              https://www.royalroad.com/fiction/63759/super-supportive
+            </button>
+          </small>
+        </div>
+        <div class="form-check">
+          <input type="checkbox" id="bookAutoSyncInput" checked />
+          <label for="bookAutoSyncInput">Monitor daily for new chapters</label>
+        </div>
+        <div class="form-check">
+          <input type="checkbox" id="bookDownloadNowInput" checked />
+          <label for="bookDownloadNowInput">Start downloading chapters &amp; building EPUB immediately</label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="addBookModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="submitAddBookBtn">Add Book</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- CHAPTER PREVIEW MODAL -->
+  <div id="previewModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="previewModalTitle">
+    <div class="modal-backdrop" data-close-modal="previewModal"></div>
+    <div class="modal-content modal-lg card">
+      <div class="modal-header">
+        <div>
+          <h3 id="previewModalTitle">Chapter Preview</h3>
+          <div id="previewModalMeta" class="help-text"></div>
+        </div>
+        <button class="icon-btn" data-close-modal="previewModal" aria-label="Close">✕</button>
+      </div>
+      <div id="previewModalBody" class="preview-body"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="previewModal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DELETE BOOK MODAL -->
+  <div id="deleteBookModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="deleteBookModal"></div>
+    <div class="modal-content card">
+      <div class="modal-header">
+        <h3>Remove Book from Library</h3>
+        <button class="icon-btn" data-close-modal="deleteBookModal" aria-label="Close">✕</button>
+      </div>
+      <p id="deleteBookMessage">Are you sure you want to remove this book?</p>
+      <div class="form-check" style="margin: 14px 0;">
+        <input type="checkbox" id="deleteEpubCheckbox" />
+        <label for="deleteEpubCheckbox">Also delete the generated <code>.epub</code> file from the output folder</label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-modal="deleteBookModal">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirmDeleteBookBtn">Remove Book</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

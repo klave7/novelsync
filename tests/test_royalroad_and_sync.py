@@ -1,0 +1,282 @@
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from app.database import db_session, init_db, update_settings
+from app.epub_builder import resolve_epub_path
+from app.parsers.base import BotProtectionError, ChapterRef
+from app.parsers.royalroad import RoyalRoadParser
+from app.sync_engine import merge_remote_chapters, rebuild_book_epub
+
+SAMPLE_BOOK_URL = "https://www.royalroad.com/fiction/63759/super-supportive"
+
+SAMPLE_FICTION_HTML = """<!DOCTYPE html>
+<html>
+<head>
+  <title>Super Supportive | Royal Road</title>
+  <meta property="og:title" content="Super Supportive" />
+  <meta property="og:image" content="https://www.royalroadcdn.com/public/covers-large/63759-super-supportive.jpg" />
+  <meta property="books:author" content="Sleyca" />
+  <meta property="og:description" content="Alden is a young man in a world of superheroes." />
+  <script type="application/ld+json">
+  {
+    "@type": "Book",
+    "name": "Super Supportive",
+    "author": {"@type": "Person", "name": "Sleyca"},
+    "description": "<p>Alden is a young man in a world of superheroes and alien wizards.</p><p>He just wants to be a good sidekick.</p>",
+    "genre": ["Sci-fi", "Superhero", "Slice of Life"]
+  }
+  </script>
+</head>
+<body>
+  <div class="fic-header">
+    <div class="col">
+      <h1>Super Supportive</h1>
+      <a href="/profile/336108">Sleyca</a>
+    </div>
+  </div>
+  <div class="fiction-info">
+    <a class="fiction-tag" href="/fictions/search?tagsAdd=sci_fi">Sci-fi</a>
+    <a class="fiction-tag" href="/fictions/search?tagsAdd=super_heroes">Super Heroes</a>
+  </div>
+  <script>
+    window.chapters = [
+      {"id": 1089001, "title": "Chapter 1: The Wish", "slug": "chapter-1-the-wish", "url": "/fiction/63759/super-supportive/chapter/1089001/chapter-1-the-wish", "date": "2023-02-01T00:00:00Z"},
+      {"id": 1089002, "title": "Announcement: Quick Hiatus", "slug": "announcement-quick-hiatus", "url": "/fiction/63759/super-supportive/chapter/1089002/announcement-quick-hiatus", "date": "2023-02-02T00:00:00Z"},
+      {"id": 1089003, "title": "Chapter 2: The System", "slug": "chapter-2-the-system", "url": "/fiction/63759/super-supportive/chapter/1089003/chapter-2-the-system", "date": "2023-02-03T00:00:00Z"}
+    ];
+  </script>
+</body>
+</html>
+"""
+
+SAMPLE_CHAPTER_HTML = """<!DOCTYPE html>
+<html>
+<head>
+  <title>Chapter 1: The Wish - Super Supportive | Royal Road</title>
+  <style>
+    .cnXyZ12345678901234567890123456789012345678901 { display: none; }
+    .normal-class { font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div class="page-content-wrapper">
+    <div class="portlet-body">
+      <div class="author-note-portlet">
+        <div class="author-note"><p>Support me on Patreon! Top author note.</p></div>
+      </div>
+      <div class="chapter-inner chapter-content">
+        <p class="cnAbC12345678901234567890123456789012345678901">Alden looked up at the twilight sky.</p>
+        <p class="cnXyZ12345678901234567890123456789012345678901">This story has been stolen from Royal Road. Report it if you see it elsewhere.</p>
+        <p>The Artonans had arrived fifty years ago.</p>
+        <p><a href="https://www.royalroadl.com/fiction/63759/prev">Previous Chapter</a> &lt;--&gt; <a href="https://www.royalroad.com/fiction/63759/super-supportive/chapter/1089002">Next Chapter</a></p>
+      </div>
+      <div class="author-note-card">
+        <p>Bottom author note — thanks for reading!</p>
+      </div>
+    </div>
+    <div id="comments" class="comments-section">
+      <p>Reader Comment: First! Love this chapter!</p>
+    </div>
+  </div>
+</body>
+</html>
+"""
+
+
+def test_royalroad_url_normalization():
+    parser = RoyalRoadParser()
+    assert (
+        parser.normalize_url("https://royalroadl.com/fiction/63759/super-supportive/chapter/1089001/chapter-1")
+        == "https://www.royalroad.com/fiction/63759/super-supportive"
+    )
+    assert (
+        parser.normalize_url("https://www.royalroad.com/fiction/63759/super-supportive/")
+        == "https://www.royalroad.com/fiction/63759/super-supportive"
+    )
+
+
+def test_royalroad_parse_book_page():
+    parser = RoyalRoadParser()
+    meta = parser.parse_book_page(SAMPLE_FICTION_HTML, SAMPLE_BOOK_URL)
+    assert meta.title == "Super Supportive"
+    assert meta.author == "Sleyca"
+    assert "Sci-fi" in meta.tags
+    assert "Super Heroes" in meta.tags
+    assert "alien wizards" in meta.description
+    assert meta.cover_url.endswith("63759-super-supportive.jpg")
+    assert len(meta.chapters) == 3
+    assert meta.chapters[0].remote_id == "1089001"
+    assert meta.chapters[0].title == "Chapter 1: The Wish"
+    assert meta.chapters[0].source_url == (
+        "https://www.royalroad.com/fiction/63759/super-supportive/chapter/1089001/chapter-1-the-wish"
+    )
+
+
+def test_royalroad_chapter_cleaning():
+    parser = RoyalRoadParser()
+    ch = parser.parse_chapter_page(
+        SAMPLE_CHAPTER_HTML,
+        "https://www.royalroad.com/fiction/63759/super-supportive/chapter/1089001/chapter-1-the-wish",
+        fallback_title="Chapter 1: The Wish",
+        options={"remove_author_notes": True, "remove_watermarks": True},
+    )
+    assert ch.title == "Chapter 1: The Wish"
+    assert "Alden looked up at the twilight sky." in ch.content_html
+    assert "The Artonans had arrived fifty years ago." in ch.content_html
+    # Watermark, author notes, comments, random class, nav links must all be gone
+    assert "stolen from Royal Road" not in ch.content_html
+    assert "Patreon" not in ch.content_html
+    assert "Bottom author note" not in ch.content_html
+    assert "Reader Comment" not in ch.content_html
+    assert "cnAbC" not in ch.content_html
+    assert "<-->" not in ch.content_html
+    assert ch.word_count > 10
+
+
+def test_royalroad_bot_protection_detection():
+    parser = RoyalRoadParser()
+    bot_html = "<html><head><title>Making sure you're not a bot!</title></head><body></body></html>"
+    with pytest.raises(BotProtectionError):
+        parser.parse_book_page(bot_html, SAMPLE_BOOK_URL)
+
+
+def test_stub_protection_ignore_and_epub_build(tmp_path: Path):
+    db_path = tmp_path / "test.db"
+    out_dir = tmp_path / "output"
+    out_dir.mkdir()
+    init_db(db_path)
+    update_settings({"output_dir": str(out_dir), "output_layout": "flat"}, db_path)
+
+    # Insert a book
+    with db_session(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, description, tags, created_at)
+            VALUES (?, 'RoyalRoad', 'Super Supportive', 'Sleyca', 'Great story.', 'Sci-fi', '2026-01-01T00:00:00Z')
+            """,
+            (SAMPLE_BOOK_URL,),
+        )
+        book_id = cur.lastrowid
+
+    # Day 1: 3 chapters published
+    day1 = [
+        ChapterRef(f"{SAMPLE_BOOK_URL}/chapter/101/ch1", "Chapter 1", "101"),
+        ChapterRef(f"{SAMPLE_BOOK_URL}/chapter/102/an", "Announcement: Hiatus", "102"),
+        ChapterRef(f"{SAMPLE_BOOK_URL}/chapter/103/ch2", "Chapter 2", "103"),
+    ]
+    stats1 = merge_remote_chapters(book_id, day1, db_path=db_path)
+    assert stats1["added"] == 3
+
+    # Simulate downloading all 3 chapters
+    with db_session(db_path) as conn:
+        conn.execute(
+            "UPDATE chapters SET downloaded = 1, content_html = '<p>Content for ' || title || '</p>', word_count = 100 WHERE book_id = ?",
+            (book_id,),
+        )
+        # User ignores Chapter 2 ("Announcement: Hiatus")
+        conn.execute(
+            "UPDATE chapters SET ignored = 1 WHERE book_id = ? AND remote_id = '102'",
+            (book_id,),
+        )
+
+    # Day 2: Author stubs Chapter 1 (removes it for Amazon KU) and posts Chapter 3!
+    day2 = [
+        ChapterRef(f"{SAMPLE_BOOK_URL}/chapter/102/an", "Announcement: Hiatus", "102"),
+        ChapterRef(f"{SAMPLE_BOOK_URL}/chapter/103/ch2", "Chapter 2", "103"),
+        ChapterRef(f"{SAMPLE_BOOK_URL}/chapter/104/ch3", "Chapter 3", "104"),
+    ]
+    stats2 = merge_remote_chapters(book_id, day2, db_path=db_path)
+    assert stats2["added"] == 1
+    assert stats2["newly_removed_upstream"] == 1
+
+    # Simulate downloading the newly added Chapter 3
+    with db_session(db_path) as conn:
+        conn.execute(
+            "UPDATE chapters SET downloaded = 1, content_html = '<p>Content for Chapter 3</p>', word_count = 120 WHERE book_id = ? AND remote_id = '104'",
+            (book_id,),
+        )
+        rows = conn.execute(
+            "SELECT remote_id, chapter_order, downloaded, ignored, removed_upstream FROM chapters WHERE book_id = ? ORDER BY chapter_order",
+            (book_id,),
+        ).fetchall()
+
+    # Verify Chapter 1 is still there (marked removed_upstream=1), Announcement is still ignored, Chapter 3 is appended
+    assert [(r["remote_id"], r["downloaded"], r["ignored"], r["removed_upstream"]) for r in rows] == [
+        ("101", 1, 0, 1),
+        ("102", 1, 1, 0),
+        ("103", 1, 0, 0),
+        ("104", 1, 0, 0),
+    ]
+
+    # Build EPUB and inspect its contents
+    epub_path = rebuild_book_epub(book_id, db_path=db_path)
+    assert epub_path is not None
+    assert epub_path == out_dir / "Super Supportive.epub"
+    assert epub_path.is_file()
+
+    with zipfile.ZipFile(epub_path, "r") as zf:
+        names = zf.namelist()
+        chap_files = sorted(n for n in names if "chap_" in n and n.endswith(".xhtml"))
+        # Only 3 chapters included (Chapter 1 [stub-protected!], Chapter 2, Chapter 3) — Announcement excluded!
+        assert len(chap_files) == 3
+        all_text = "\n".join(zf.read(f).decode("utf-8") for f in chap_files)
+        assert "Content for Chapter 1" in all_text
+        assert "Content for Chapter 2" in all_text
+        assert "Content for Chapter 3" in all_text
+        assert "Announcement: Hiatus" not in all_text
+
+
+def test_output_layouts():
+    assert resolve_epub_path("/output", "flat", "Super Supportive", "Sleyca") == Path(
+        "/output/Super Supportive.epub"
+    )
+    assert resolve_epub_path("/output", "book_folder", "Super Supportive", "Sleyca") == Path(
+        "/output/Super Supportive/Super Supportive.epub"
+    )
+    assert resolve_epub_path("/output", "author_book_folder", "Super Supportive", "Sleyca") == Path(
+        "/output/Sleyca/Super Supportive/Super Supportive.epub"
+    )
+
+
+def test_fastapi_endpoints_smoke(tmp_path: Path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import app.config as cfg
+    import app.database as db
+    import app.main as main_mod
+
+    db_file = tmp_path / "api_test.db"
+    out_dir = tmp_path / "api_out"
+    out_dir.mkdir()
+    monkeypatch.setattr(cfg, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(cfg, "DB_PATH", db_file)
+    monkeypatch.setattr(cfg, "COVERS_DIR", tmp_path / "covers")
+    monkeypatch.setattr(db, "DB_PATH", db_file)
+
+    with TestClient(main_mod.app) as client:
+        r = client.get("/")
+        assert r.status_code == 200
+        assert "NovelOrbit" in r.text
+
+        r = client.get("/api/books")
+        assert r.status_code == 200
+        assert r.json() == []
+
+        r = client.get("/api/settings")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["settings"]["output_layout"] == "flat"
+        assert any(s["site_name"] == "RoyalRoad" for s in data["supported_sites"])
+
+        r = client.put(
+            "/api/settings",
+            json={"settings": {"output_dir": str(out_dir), "sync_time": "05:30"}},
+        )
+        assert r.status_code == 200
+        assert r.json()["settings"]["sync_time"] == "05:30"
+
+        r = client.get("/api/status")
+        assert r.status_code == 200
+        assert "next_sync_at" in r.json()
+

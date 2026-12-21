@@ -1,0 +1,178 @@
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional
+
+from app.config import DB_PATH, DEFAULT_SETTINGS, ensure_dirs
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
+    path = db_path or DB_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=30.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+@contextmanager
+def db_session(db_path: Optional[Path] = None) -> Iterator[sqlite3.Connection]:
+    conn = get_connection(db_path)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db(db_path: Optional[Path] = None) -> None:
+    ensure_dirs()
+    with db_session(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS books (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_url TEXT NOT NULL UNIQUE,
+                site_name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT 'Unknown',
+                description TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '',
+                cover_url TEXT NOT NULL DEFAULT '',
+                cover_path TEXT NOT NULL DEFAULT '',
+                auto_sync INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'idle',
+                last_error TEXT NOT NULL DEFAULT '',
+                last_checked_at TEXT,
+                last_updated_at TEXT,
+                epub_path TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS chapters (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id INTEGER NOT NULL,
+                remote_id TEXT NOT NULL DEFAULT '',
+                source_url TEXT NOT NULL,
+                title TEXT NOT NULL,
+                chapter_order INTEGER NOT NULL,
+                content_html TEXT NOT NULL DEFAULT '',
+                word_count INTEGER NOT NULL DEFAULT 0,
+                downloaded INTEGER NOT NULL DEFAULT 0,
+                ignored INTEGER NOT NULL DEFAULT 0,
+                removed_upstream INTEGER NOT NULL DEFAULT 0,
+                published_at TEXT NOT NULL DEFAULT '',
+                downloaded_at TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE,
+                UNIQUE(book_id, source_url)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_chapters_book_order
+                ON chapters(book_id, chapter_order);
+
+            CREATE TABLE IF NOT EXISTS sync_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id INTEGER,
+                level TEXT NOT NULL DEFAULT 'info',
+                message TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE SET NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sync_logs_created
+                ON sync_logs(created_at DESC);
+            """
+        )
+
+        for key, value in DEFAULT_SETTINGS.items():
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                (key, value),
+            )
+
+
+def get_all_settings(db_path: Optional[Path] = None) -> Dict[str, str]:
+    with db_session(db_path) as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        result = dict(DEFAULT_SETTINGS)
+        for row in rows:
+            result[row["key"]] = row["value"]
+        return result
+
+
+def get_setting(key: str, db_path: Optional[Path] = None) -> str:
+    settings = get_all_settings(db_path)
+    return settings.get(key, DEFAULT_SETTINGS.get(key, ""))
+
+
+def update_settings(updates: Dict[str, str], db_path: Optional[Path] = None) -> Dict[str, str]:
+    with db_session(db_path) as conn:
+        for key, value in updates.items():
+            if key in DEFAULT_SETTINGS:
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, str(value)),
+                )
+    return get_all_settings(db_path)
+
+
+def add_log(
+    message: str,
+    level: str = "info",
+    book_id: Optional[int] = None,
+    db_path: Optional[Path] = None,
+) -> None:
+    with db_session(db_path) as conn:
+        conn.execute(
+            "INSERT INTO sync_logs (book_id, level, message, created_at) VALUES (?, ?, ?, ?)",
+            (book_id, level, message, utc_now_iso()),
+        )
+        # Keep log table tidy (latest 500 entries)
+        conn.execute(
+            "DELETE FROM sync_logs WHERE id NOT IN "
+            "(SELECT id FROM sync_logs ORDER BY id DESC LIMIT 500)"
+        )
+
+
+def get_logs(limit: int = 100, book_id: Optional[int] = None, db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
+    with db_session(db_path) as conn:
+        if book_id is not None:
+            rows = conn.execute(
+                """
+                SELECT l.*, b.title AS book_title
+                FROM sync_logs l
+                LEFT JOIN books b ON l.book_id = b.id
+                WHERE l.book_id = ?
+                ORDER BY l.id DESC
+                LIMIT ?
+                """,
+                (book_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT l.*, b.title AS book_title
+                FROM sync_logs l
+                LEFT JOIN books b ON l.book_id = b.id
+                ORDER BY l.id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]

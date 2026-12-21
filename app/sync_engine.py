@@ -1,0 +1,582 @@
+import asyncio
+import random
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+
+import httpx
+
+from app.config import COVERS_DIR
+from app.database import (
+    add_log,
+    db_session,
+    get_all_settings,
+    utc_now_iso,
+)
+from app.epub_builder import build_epub
+from app.parsers import BotProtectionError, ParseError, registry
+
+
+class SyncProgress:
+    """In-memory live progress tracker for active book syncs."""
+
+    def __init__(self) -> None:
+        self._jobs: Dict[int, Dict[str, Any]] = {}
+        self._locks: Dict[int, asyncio.Lock] = {}
+
+    def get_lock(self, book_id: int) -> asyncio.Lock:
+        if book_id not in self._locks:
+            self._locks[book_id] = asyncio.Lock()
+        return self._locks[book_id]
+
+    def set_progress(
+        self,
+        book_id: int,
+        phase: str,
+        current: int = 0,
+        total: int = 0,
+        message: str = "",
+    ) -> None:
+        self._jobs[book_id] = {
+            "book_id": book_id,
+            "phase": phase,
+            "current": current,
+            "total": total,
+            "message": message,
+        }
+
+    def clear(self, book_id: int) -> None:
+        self._jobs.pop(book_id, None)
+
+    def get(self, book_id: int) -> Optional[Dict[str, Any]]:
+        return self._jobs.get(book_id)
+
+    def all_active(self) -> Dict[int, Dict[str, Any]]:
+        return dict(self._jobs)
+
+
+sync_progress = SyncProgress()
+
+
+def _build_headers(user_agent: str) -> Dict[str, str]:
+    return {
+        "User-Agent": user_agent,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Cache-Control": "no-cache",
+    }
+
+
+async def fetch_html(client: httpx.AsyncClient, url: str) -> Tuple[int, str]:
+    resp = await client.get(url, follow_redirects=True)
+    return resp.status_code, resp.text
+
+
+async def download_cover(
+    client: httpx.AsyncClient,
+    book_id: int,
+    cover_url: str,
+    covers_dir: Optional[Path] = None,
+) -> str:
+    if not cover_url:
+        return ""
+    dest_dir = covers_dir or COVERS_DIR
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        resp = await client.get(cover_url, follow_redirects=True)
+        if resp.status_code != 200 or not resp.content:
+            return ""
+        content_type = resp.headers.get("content-type", "").lower()
+        ext = ".jpg"
+        if "png" in content_type or cover_url.lower().endswith(".png"):
+            ext = ".png"
+        elif "webp" in content_type or cover_url.lower().endswith(".webp"):
+            ext = ".webp"
+        out_path = dest_dir / f"book_{book_id}{ext}"
+        out_path.write_bytes(resp.content)
+        return str(out_path)
+    except Exception:
+        return ""
+
+
+def merge_remote_chapters(
+    book_id: int,
+    remote_chapters: List[Any],
+    db_path: Optional[Path] = None,
+) -> Dict[str, int]:
+    """
+    Stub-safe chapter merge:
+    - Existing chapters are NEVER deleted if they disappear from the site (e.g. Amazon KU stubbing).
+      Instead they are marked `removed_upstream = 1` and preserved in the DB and EPUB.
+    - Existing chapters already in DB (downloaded or ignored) are matched by remote_id or source_url.
+    - New chapters are inserted with chapter_order continuing after existing chapters so archived
+      early chapters keep their original reading order.
+    """
+    now = utc_now_iso()
+    added_count = 0
+    removed_upstream_count = 0
+
+    with db_session(db_path) as conn:
+        existing_rows = conn.execute(
+            "SELECT * FROM chapters WHERE book_id = ? ORDER BY chapter_order ASC, id ASC",
+            (book_id,),
+        ).fetchall()
+
+        by_url: Dict[str, Any] = {}
+        by_remote_id: Dict[str, Any] = {}
+        max_order = 0
+
+        for row in existing_rows:
+            by_url[row["source_url"]] = row
+            if row["remote_id"]:
+                by_remote_id[row["remote_id"]] = row
+            if row["chapter_order"] > max_order:
+                max_order = row["chapter_order"]
+
+        seen_existing_ids = set()
+
+        for ref in remote_chapters:
+            existing = None
+            if ref.remote_id and ref.remote_id in by_remote_id:
+                existing = by_remote_id[ref.remote_id]
+            elif ref.source_url in by_url:
+                existing = by_url[ref.source_url]
+
+            if existing is not None:
+                seen_existing_ids.add(existing["id"])
+                # Update metadata if chapter reappeared or URL slug changed,
+                # while keeping downloaded content & ignored status intact.
+                conn.execute(
+                    """
+                    UPDATE chapters
+                    SET title = ?, source_url = ?, remote_id = ?,
+                        published_at = CASE WHEN ? != '' THEN ? ELSE published_at END,
+                        removed_upstream = 0
+                    WHERE id = ?
+                    """,
+                    (
+                        ref.title or existing["title"],
+                        ref.source_url,
+                        ref.remote_id or existing["remote_id"],
+                        ref.published_at,
+                        ref.published_at,
+                        existing["id"],
+                    ),
+                )
+            else:
+                max_order += 1
+                conn.execute(
+                    """
+                    INSERT INTO chapters (
+                        book_id, remote_id, source_url, title, chapter_order,
+                        published_at, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        book_id,
+                        ref.remote_id,
+                        ref.source_url,
+                        ref.title,
+                        max_order,
+                        ref.published_at,
+                        now,
+                    ),
+                )
+                added_count += 1
+
+        # Mark any previously known chapters missing from remote TOC as removed_upstream = 1
+        # (NEVER delete them — this protects against Amazon KU stubbing!)
+        for row in existing_rows:
+            if row["id"] not in seen_existing_ids:
+                if row["removed_upstream"] == 0:
+                    conn.execute(
+                        "UPDATE chapters SET removed_upstream = 1 WHERE id = ?",
+                        (row["id"],),
+                    )
+                    removed_upstream_count += 1
+
+    return {
+        "added": added_count,
+        "newly_removed_upstream": removed_upstream_count,
+    }
+
+
+def rebuild_book_epub(book_id: int, db_path: Optional[Path] = None) -> Optional[Path]:
+    """Rebuild the EPUB for a book from all downloaded, non-ignored chapters."""
+    settings = get_all_settings(db_path)
+    output_dir = settings["output_dir"]
+    layout = settings["output_layout"]
+
+    with db_session(db_path) as conn:
+        book_row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+        if not book_row:
+            return None
+        book = dict(book_row)
+        chapter_rows = conn.execute(
+            """
+            SELECT * FROM chapters
+            WHERE book_id = ? AND downloaded = 1 AND ignored = 0
+            ORDER BY chapter_order ASC, id ASC
+            """,
+            (book_id,),
+        ).fetchall()
+        chapters = [dict(r) for r in chapter_rows]
+
+    if not chapters:
+        return None
+
+    epub_path = build_epub(book, chapters, output_dir=output_dir, layout=layout)
+
+    with db_session(db_path) as conn:
+        conn.execute(
+            "UPDATE books SET epub_path = ?, last_updated_at = ? WHERE id = ?",
+            (str(epub_path), utc_now_iso(), book_id),
+        )
+
+    return epub_path
+
+
+async def add_book_from_url(
+    url: str,
+    auto_sync: bool = True,
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Fetch book metadata from URL, insert into DB (or return error if duplicate/unsupported)."""
+    parser = registry.get_parser_for_url(url)
+    if parser is None:
+        host = urlparse(url).hostname or url
+        raise ValueError(
+            f"Unsupported site '{host}'. Currently active parsers: "
+            + ", ".join(s["site_name"] for s in registry.list_supported_sites())
+        )
+
+    normalized_url = parser.normalize_url(url)
+
+    with db_session(db_path) as conn:
+        existing = conn.execute(
+            "SELECT id, title FROM books WHERE source_url = ?", (normalized_url,)
+        ).fetchone()
+        if existing:
+            raise ValueError(
+                f"Book '{existing['title']}' is already in your library (ID {existing['id']})."
+            )
+
+    settings = get_all_settings(db_path)
+    headers = _build_headers(settings["user_agent"])
+
+    async with httpx.AsyncClient(headers=headers, timeout=30.0) as client:
+        status, html_text = await fetch_html(client, normalized_url)
+        parser.check_bot_protection(html_text, status)
+        if status >= 400:
+            raise RuntimeError(f"Failed to fetch book page (HTTP {status}).")
+
+        meta = parser.parse_book_page(html_text, normalized_url)
+
+        now = utc_now_iso()
+        with db_session(db_path) as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO books (
+                    source_url, site_name, title, author, description, tags,
+                    cover_url, auto_sync, status, last_checked_at, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
+                """,
+                (
+                    meta.source_url,
+                    meta.site_name,
+                    meta.title,
+                    meta.author,
+                    meta.description,
+                    ", ".join(meta.tags),
+                    meta.cover_url,
+                    1 if auto_sync else 0,
+                    now,
+                    now,
+                ),
+            )
+            book_id = cur.lastrowid
+
+        cover_path = await download_cover(client, book_id, meta.cover_url)
+        if cover_path:
+            with db_session(db_path) as conn:
+                conn.execute(
+                    "UPDATE books SET cover_path = ? WHERE id = ?",
+                    (cover_path, book_id),
+                )
+
+    merge_stats = merge_remote_chapters(book_id, meta.chapters, db_path=db_path)
+    add_log(
+        f"Added '{meta.title}' by {meta.author} ({merge_stats['added']} chapters found).",
+        level="info",
+        book_id=book_id,
+        db_path=db_path,
+    )
+
+    with db_session(db_path) as conn:
+        row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+        return dict(row)
+
+
+async def sync_book(
+    book_id: int,
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Check a book for new chapters, preserve any upstream-removed chapters,
+    download new non-ignored chapters, and rebuild the EPUB if anything changed.
+    """
+    lock = sync_progress.get_lock(book_id)
+    if lock.locked():
+        return {"status": "already_running", "book_id": book_id}
+
+    async with lock:
+        with db_session(db_path) as conn:
+            book_row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+            if not book_row:
+                raise ValueError(f"Book {book_id} not found.")
+            book = dict(book_row)
+            conn.execute(
+                "UPDATE books SET status = 'syncing', last_error = '' WHERE id = ?",
+                (book_id,),
+            )
+
+        parser = registry.get_parser_for_url(book["source_url"])
+        if not parser:
+            err = f"No parser found for {book['source_url']}"
+            with db_session(db_path) as conn:
+                conn.execute(
+                    "UPDATE books SET status = 'error', last_error = ? WHERE id = ?",
+                    (err, book_id),
+                )
+            add_log(err, level="error", book_id=book_id, db_path=db_path)
+            return {"status": "error", "error": err}
+
+        settings = get_all_settings(db_path)
+        headers = _build_headers(settings["user_agent"])
+        delay_sec = max(0.2, int(settings.get("request_delay_ms", "1200")) / 1000.0)
+        parse_options = {
+            "remove_author_notes": settings.get("remove_author_notes", "true").lower() == "true",
+            "remove_watermarks": settings.get("remove_watermarks", "true").lower() == "true",
+        }
+
+        downloaded_now = 0
+        failed_chapters = 0
+        epub_built = False
+
+        try:
+            sync_progress.set_progress(book_id, "checking", 0, 0, "Checking table of contents...")
+
+            async with httpx.AsyncClient(headers=headers, timeout=30.0) as client:
+                status, html_text = await fetch_html(client, book["source_url"])
+                parser.check_bot_protection(html_text, status)
+                if status >= 400:
+                    raise RuntimeError(f"Failed to fetch book page (HTTP {status}).")
+
+                meta = parser.parse_book_page(html_text, book["source_url"])
+
+                # Update cover if missing
+                cover_path = book.get("cover_path") or ""
+                if meta.cover_url and (not cover_path or not Path(cover_path).is_file()):
+                    cover_path = await download_cover(client, book_id, meta.cover_url)
+
+                with db_session(db_path) as conn:
+                    conn.execute(
+                        """
+                        UPDATE books
+                        SET description = CASE WHEN ? != '' THEN ? ELSE description END,
+                            tags = CASE WHEN ? != '' THEN ? ELSE tags END,
+                            cover_url = CASE WHEN ? != '' THEN ? ELSE cover_url END,
+                            cover_path = CASE WHEN ? != '' THEN ? ELSE cover_path END,
+                            last_checked_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            meta.description,
+                            meta.description,
+                            ", ".join(meta.tags),
+                            ", ".join(meta.tags),
+                            meta.cover_url,
+                            meta.cover_url,
+                            cover_path,
+                            cover_path,
+                            utc_now_iso(),
+                            book_id,
+                        ),
+                    )
+
+                merge_stats = merge_remote_chapters(book_id, meta.chapters, db_path=db_path)
+                if merge_stats["newly_removed_upstream"] > 0:
+                    add_log(
+                        f"'{book['title']}': {merge_stats['newly_removed_upstream']} chapter(s) "
+                        f"were removed from {parser.site_name} (likely stubbed) — kept safely in your local archive!",
+                        level="warning",
+                        book_id=book_id,
+                        db_path=db_path,
+                    )
+
+                # Fetch chapters that still need downloading (skip ignored & removed_upstream)
+                with db_session(db_path) as conn:
+                    pending_rows = conn.execute(
+                        """
+                        SELECT * FROM chapters
+                        WHERE book_id = ? AND downloaded = 0 AND ignored = 0 AND removed_upstream = 0
+                        ORDER BY chapter_order ASC, id ASC
+                        """,
+                        (book_id,),
+                    ).fetchall()
+                    pending = [dict(r) for r in pending_rows]
+
+                total_pending = len(pending)
+                if total_pending > 0:
+                    add_log(
+                        f"'{book['title']}': downloading {total_pending} new chapter(s)...",
+                        level="info",
+                        book_id=book_id,
+                        db_path=db_path,
+                    )
+
+                for idx, ch in enumerate(pending, start=1):
+                    sync_progress.set_progress(
+                        book_id,
+                        "downloading",
+                        idx,
+                        total_pending,
+                        f"Downloading ({idx}/{total_pending}): {ch['title']}",
+                    )
+                    try:
+                        ch_status, ch_html = await fetch_html(client, ch["source_url"])
+                        parser.check_bot_protection(ch_html, ch_status)
+                        if ch_status == 404:
+                            with db_session(db_path) as conn:
+                                conn.execute(
+                                    "UPDATE chapters SET removed_upstream = 1 WHERE id = ?",
+                                    (ch["id"],),
+                                )
+                            continue
+                        if ch_status >= 400:
+                            failed_chapters += 1
+                            add_log(
+                                f"HTTP {ch_status} fetching chapter '{ch['title']}'",
+                                level="warning",
+                                book_id=book_id,
+                                db_path=db_path,
+                            )
+                            continue
+
+                        parsed_ch = parser.parse_chapter_page(
+                            ch_html,
+                            ch["source_url"],
+                            fallback_title=ch["title"],
+                            options=parse_options,
+                        )
+                        with db_session(db_path) as conn:
+                            conn.execute(
+                                """
+                                UPDATE chapters
+                                SET title = ?, content_html = ?, word_count = ?,
+                                    downloaded = 1, downloaded_at = ?
+                                WHERE id = ?
+                                """,
+                                (
+                                    parsed_ch.title,
+                                    parsed_ch.content_html,
+                                    parsed_ch.word_count,
+                                    utc_now_iso(),
+                                    ch["id"],
+                                ),
+                            )
+                        downloaded_now += 1
+                    except BotProtectionError:
+                        raise
+                    except ParseError as exc:
+                        failed_chapters += 1
+                        add_log(
+                            f"Parse error on '{ch['title']}': {exc}",
+                            level="warning",
+                            book_id=book_id,
+                            db_path=db_path,
+                        )
+
+                    if idx < total_pending:
+                        jitter = random.uniform(0.8, 1.3)
+                        await asyncio.sleep(delay_sec * jitter)
+
+            # Rebuild EPUB if we downloaded new chapters OR no EPUB file exists on disk yet
+            current_epub = book.get("epub_path") or ""
+            need_rebuild = downloaded_now > 0 or not current_epub or not Path(current_epub).is_file()
+            if need_rebuild:
+                sync_progress.set_progress(book_id, "building", 0, 0, "Building EPUB...")
+                built_path = rebuild_book_epub(book_id, db_path=db_path)
+                epub_built = built_path is not None
+
+            with db_session(db_path) as conn:
+                conn.execute(
+                    "UPDATE books SET status = 'idle', last_error = '', last_checked_at = ? WHERE id = ?",
+                    (utc_now_iso(), book_id),
+                )
+
+            if downloaded_now > 0:
+                add_log(
+                    f"'{book['title']}': downloaded {downloaded_now} new chapter(s) and updated EPUB.",
+                    level="info",
+                    book_id=book_id,
+                    db_path=db_path,
+                )
+            elif epub_built:
+                add_log(
+                    f"'{book['title']}': up to date (EPUB verified).",
+                    level="info",
+                    book_id=book_id,
+                    db_path=db_path,
+                )
+            else:
+                add_log(
+                    f"'{book['title']}': checked for updates — no new chapters.",
+                    level="info",
+                    book_id=book_id,
+                    db_path=db_path,
+                )
+
+            return {
+                "status": "ok",
+                "book_id": book_id,
+                "downloaded": downloaded_now,
+                "failed": failed_chapters,
+                "epub_built": epub_built,
+            }
+
+        except Exception as exc:
+            err_msg = str(exc)
+            with db_session(db_path) as conn:
+                conn.execute(
+                    "UPDATE books SET status = 'error', last_error = ?, last_checked_at = ? WHERE id = ?",
+                    (err_msg, utc_now_iso(), book_id),
+                )
+            add_log(
+                f"Sync failed for '{book['title']}': {err_msg}",
+                level="error",
+                book_id=book_id,
+                db_path=db_path,
+            )
+            return {"status": "error", "book_id": book_id, "error": err_msg}
+        finally:
+            sync_progress.clear(book_id)
+
+
+async def sync_all_books(only_auto_sync: bool = True, db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
+    with db_session(db_path) as conn:
+        if only_auto_sync:
+            rows = conn.execute(
+                "SELECT id FROM books WHERE auto_sync = 1 ORDER BY id ASC"
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT id FROM books ORDER BY id ASC").fetchall()
+        book_ids = [r["id"] for r in rows]
+
+    results = []
+    for bid in book_ids:
+        res = await sync_book(bid, db_path=db_path)
+        results.append(res)
+    return results

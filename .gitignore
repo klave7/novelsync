@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+data/
+output/
+.DS_Store
+*.db
+*.db-shm
+*.db-wal
