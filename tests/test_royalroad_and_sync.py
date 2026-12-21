@@ -427,6 +427,84 @@ def test_per_book_settings_and_reclean_rebuild(tmp_path: Path):
         assert "m.y.b.a.d.s.i.t.e" not in ch_text
 
 
+def test_multi_site_parser_registry_and_parsing():
+    from app.parsers import registry
+
+    # Dedicated parsers match their domains
+    assert registry.get_parser_for_url("https://www.royalroad.com/fiction/63759/super-supportive").site_name == "RoyalRoad"
+    assert registry.get_parser_for_url("https://www.scribblehub.com/series/12345/my-book/").site_name == "ScribbleHub"
+    assert registry.get_parser_for_url("https://www.novelcool.com/novel/My-Novel.html").site_name == "NovelCool"
+    assert registry.get_parser_for_url("https://archiveofourown.org/works/123456").site_name == "Archive of Our Own"
+    assert registry.get_parser_for_url("https://forums.spacebattles.com/threads/worm.12345/").site_name == "SpaceBattles / XenForo"
+    assert registry.get_parser_for_url("https://novelfull.com/my-book.html").site_name == "NovelFull"
+    assert registry.get_parser_for_url("https://novelbin.com/b/my-book").site_name == "NovelFull"
+    assert registry.get_parser_for_url("https://wuxiaworld.site/novel/my-book/").site_name == "Madara WordPress"
+    assert registry.get_parser_for_url("https://ranobes.top/novels/123-book.html").site_name == "Ranobes"
+    assert registry.get_parser_for_url("https://www.lightnovelpub.com/novel/my-book").site_name == "LightNovelPub"
+    assert registry.get_parser_for_url("https://wanderinginn.com/table-of-contents/").site_name == "The Wandering Inn"
+    # Unknown novel site falls back to SmartGenericParser instead of failing
+    assert registry.get_parser_for_url("https://some-indie-novel-blog.example/book").is_fallback is True
+
+    # NovelCool book & chapter parse (including reverse order & report-element stripping)
+    nc = registry.get_parser_for_url("https://www.novelcool.com/novel/Test.html")
+    nc_meta = nc.parse_book_page(
+        """
+        <html><body>
+          <h1 class="bookinfo-title">Star Forge</h1>
+          <div class="bookinfo-author"><a href="/a/1">Nova</a></div>
+          <div class="bk-summary-txt">A sci-fi epic.</div>
+          <div class="chapter-item-list">
+            <a href="/chapter/2"><span class="chapter-item-headtitle">Ch 2</span></a>
+            <a href="/chapter/1"><span class="chapter-item-headtitle">Ch 1</span></a>
+          </div>
+        </body></html>
+        """,
+        "https://www.novelcool.com/novel/Test.html",
+    )
+    assert nc_meta.title == "Star Forge"
+    assert nc_meta.author == "Nova"
+    assert [c.title for c in nc_meta.chapters] == ["Ch 1", "Ch 2"]
+
+    nc_ch = nc.parse_chapter_page(
+        """
+        <html><body>
+          <div class="chapter-reading-section-list">
+            <p>The stars burned bright.</p>
+            <div class="chapter-end-mark">END</div>
+            <div class="chapter-section-report">Report error</div>
+          </div>
+        </body></html>
+        """,
+        "https://www.novelcool.com/chapter/1",
+        fallback_title="Ch 1",
+    )
+    assert "The stars burned bright." in nc_ch.content_html
+    assert "Report error" not in nc_ch.content_html
+
+    # ScribbleHub author note stripping
+    sh = registry.get_parser_for_url("https://www.scribblehub.com/series/1/test/")
+    sh_ch = sh.parse_chapter_page(
+        """
+        <html><body>
+          <div id="chp_raw">
+            <div class="wi_authornotes"><p>Author note here</p></div>
+            <p>Chapter text begins.</p>
+          </div>
+        </body></html>
+        """,
+        "https://www.scribblehub.com/read/1/chapter/10/",
+        fallback_title="Chapter 1",
+        options={"remove_author_notes": True},
+    )
+    assert "Chapter text begins." in sh_ch.content_html
+    assert "Author note here" not in sh_ch.content_html
+
+    # Site icons exist
+    assert Path("app/static/icon.png").is_file()
+    assert Path("app/static/favicon.png").is_file()
+    assert Path("app/static/apple-touch-icon.png").is_file()
+
+
 
 
 def test_fetch_html_uses_flaresolverr_when_configured(monkeypatch):

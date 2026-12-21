@@ -595,22 +595,6 @@ async function loadSettings() {
     document.getElementById("settingsNextSync").textContent = data.next_sync_at
       ? formatDate(data.next_sync_at)
       : "Disabled";
-
-    const sitesEl = document.getElementById("supportedSitesList");
-    sitesEl.innerHTML = (data.supported_sites || [])
-      .map(
-        (site) => `
-          <div class="site-item">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-              <strong>${escapeHtml(site.site_name)}</strong>
-              <span class="badge badge-ok">Active</span>
-            </div>
-            <div class="help-text">${escapeHtml(site.domains.join(", "))}</div>
-            <div class="help-text">${escapeHtml(site.description)}</div>
-          </div>
-        `
-      )
-      .join("");
   } catch (err) {
     showToast(err.message, "error");
   }

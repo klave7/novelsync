@@ -4,22 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NovelOrbit — Web Novel to EPUB Sync</title>
+  <link rel="icon" type="image/png" href="/static/favicon.png" />
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand" id="brandHome" role="button" tabindex="0">
-        <div class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-            <circle cx="13" cy="9.5" r="2.5" />
-          </svg>
-        </div>
+        <img class="brand-icon-img" src="/static/icon.png" alt="NovelOrbit" width="40" height="40" />
         <div>
           <div class="brand-title">NovelOrbit</div>
-          <div class="brand-sub">RoyalRoad → BookOrbit EPUB Sync</div>
+          <div class="brand-sub">Web Novel → BookOrbit EPUB Sync</div>
         </div>
       </div>
 
@@ -459,15 +455,6 @@
           </div>
         </div>
 
-        <div class="card settings-card">
-          <h3>Supported Novel Sites</h3>
-          <div id="supportedSitesList" class="sites-list"></div>
-          <p class="help-text" style="margin-top: 12px;">
-            Parser architecture is modeled after <a href="https://github.com/dteviot/WebToEpub" target="_blank" rel="noopener">dteviot/WebToEpub</a>.
-            Additional site parsers can be dropped into <code>app/parsers/</code> and registered in <code>registry.py</code>.
-          </p>
-        </div>
-
         <div class="settings-footer">
           <button type="submit" class="btn btn-primary">Save Settings</button>
         </div>
@@ -485,7 +472,7 @@
       </div>
       <form id="addBookForm">
         <div class="form-group">
-          <label for="bookUrlInput">Novel URL (RoyalRoad fiction or chapter URL)</label>
+          <label for="bookUrlInput">Novel URL (RoyalRoad, ScribbleHub, NovelCool, AO3, SpaceBattles, NovelFull &amp; more)</label>
           <input
             type="url"
             id="bookUrlInput"

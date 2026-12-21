@@ -71,15 +71,12 @@ code {
   cursor: pointer;
 }
 
-.brand-icon {
+.brand-icon-img {
   width: 40px;
   height: 40px;
   border-radius: 10px;
-  background: linear-gradient(135deg, #6366f1, #8b5cf6);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
+  object-fit: cover;
+  box-shadow: 0 2px 10px rgba(99, 102, 241, 0.3);
 }
 
 .brand-title {

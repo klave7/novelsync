@@ -398,6 +398,13 @@ async def add_book_from_url(
             raise RuntimeError(f"Failed to fetch book page (HTTP {status}).")
 
         meta = parser.parse_book_page(html_text, normalized_url)
+        extra_chapters = await parser.fetch_additional_chapters(
+            html_text,
+            normalized_url,
+            lambda u: fetch_html(client, u),
+        )
+        if extra_chapters:
+            meta.chapters = extra_chapters
 
         now = utc_now_iso()
         with db_session(db_path) as conn:
@@ -504,6 +511,13 @@ async def sync_book(
                     raise RuntimeError(f"Failed to fetch book page (HTTP {status}).")
 
                 meta = parser.parse_book_page(html_text, book["source_url"])
+                extra_chapters = await parser.fetch_additional_chapters(
+                    html_text,
+                    book["source_url"],
+                    lambda u: fetch_html(client, u),
+                )
+                if extra_chapters:
+                    meta.chapters = extra_chapters
 
                 # Update cover if missing
                 cover_path = book.get("cover_path") or ""
