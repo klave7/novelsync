@@ -1,5 +1,5 @@
 # FlareSolverr for ZimaOS — import via App Store > Custom Install > Import (Docker Compose).
-# After it starts, set NovelOrbit > Settings > FlareSolverr URL to http://<ZIMAOS_IP>:8191
+# After it starts, set BookSync > Settings > FlareSolverr URL to http://<ZIMAOS_IP>:8191
 name: flaresolverr
 services:
   flaresolverr:
@@ -36,7 +36,7 @@ x-casaos:
   author: Self
   category: Utilities
   description:
-    en_us: Proxy server that solves Cloudflare challenges for NovelOrbit.
+    en_us: Proxy server that solves Cloudflare challenges for BookSync.
   icon: https://raw.githubusercontent.com/FlareSolverr/FlareSolverr/master/resources/flaresolverr_logo.png
   index: /
   port_map: "8191"

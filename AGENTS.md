@@ -45,6 +45,9 @@
 
 ## FlareSolverr (Cloudflare bypass)
 - `flaresolverr-zimaos.yml` is a standalone ZimaOS compose (port 8191) to import as a custom app.
-- BookSync reads the endpoint from the **Settings > FlareSolverr URL** field (`flaresolverr_url` setting; default from `FLARESOLVERR_URL` env). `apply_flaresolverr_setting` in `app/sync_engine.py` applies it at the start of each add/sync/rebuild.
-- When set, `fetch_html` routes page fetches through FlareSolverr (`request.get`, shared browser session). Cover images still use plain `httpx`. Blank = old direct `httpx` path.
-- Optional `FLARESOLVERR_TIMEOUT_MS` (default 60000).
+- All FlareSolverr logic lives in `app/flaresolverr.py` (`flaresolverr` singleton); `fetch_html` in `app/sync_engine.py` delegates to it when **Settings > FlareSolverr URL** (`flaresolverr_url`, default from `FLARESOLVERR_URL` env) is set. Blank = plain `httpx`. Cover images always use plain `httpx`.
+- **Clearance cache:** a solve stores all cookies + exact userAgent per domain (expiry from `cf_clearance`, else 20 min). Later requests are plain httpx with those cookies/UA; FlareSolverr is only called again on 403/503/challenge page or expiry. If fresh cookies are rejected on first replay (IP/TLS binding), replay is disabled for that domain for 1h and the shared FlareSolverr session is used instead.
+- **Sessions:** one lazily-created session per run (`run_scope` in `sync_book` / `refetch_chapters`), ad-hoc per solve otherwise; always destroyed in `finally`. On startup only `booksync-*` sessions are destroyed (other apps' sessions on a shared instance are left alone).
+- **Limits:** semaphore (`flaresolverr_max_concurrency`=1), `flaresolverr_book_delay_seconds`=5 between books in sync-all, `maxTimeout` `flaresolverr_timeout_ms`=120000 (HTTP timeout +20s), `flaresolverr_max_retries`=3 with 5s/10s/20s backoff and a fresh session per retry, circuit breaker after `flaresolverr_failure_threshold`=3 consecutive failures for `flaresolverr_pause_minutes`=15 (`FlareSolverrPausedError`; sync-all stops early).
+- **Health/restart:** `GET <url>/` before each sync run (memoized 30s). Optional restart hook is **env-only and off by default**: `FLARESOLVERR_RESTART_ENABLED=true` plus either `FLARESOLVERR_RESTART_COMMAND` or `FLARESOLVERR_RESTART_CONTAINER` (+ `DOCKER_SOCKET`, default `/var/run/docker.sock`, must be mounted). Not in Settings because the settings API is unauthenticated.
+- Tests: `tests/test_flaresolverr.py` (mock transport).

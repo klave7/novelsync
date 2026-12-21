@@ -22,6 +22,7 @@ from app.book_structure import (
     summarize_volumes,
 )
 from app.cleaner import clean_chapter_html
+from app.flaresolverr import flaresolverr
 from app.config import BOOK_OVERRIDE_KEYS, COVERS_DIR, DATA_DIR, DB_PATH, ERROR_LOGS_DIR, STATIC_DIR
 from app.database import (
     add_log,
@@ -70,8 +71,13 @@ from app.sync_engine import (
 async def lifespan(_app: FastAPI):
     init_db()
     sync_scheduler.start()
+    # Destroy BookSync browser sessions orphaned by a previous run/crash (best effort, non-blocking).
+    flaresolverr.configure(get_all_settings())
+    cleanup_task = asyncio.create_task(flaresolverr.cleanup_stale_sessions())
     yield
     sync_scheduler.shutdown()
+    cleanup_task.cancel()
+    await flaresolverr.shutdown()
 
 
 app = FastAPI(title="BookSync", version="1.0.0", lifespan=lifespan)

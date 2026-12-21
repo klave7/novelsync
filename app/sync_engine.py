@@ -16,7 +16,7 @@ from app.book_structure import (
     summarize_volumes,
 )
 from app.cleaner import clean_chapter_html
-from app.config import COVERS_DIR, ERROR_LOGS_DIR, FLARESOLVERR_TIMEOUT_MS, FLARESOLVERR_URL
+from app.config import COVERS_DIR, ERROR_LOGS_DIR
 from app.database import (
     add_log,
     db_session,
@@ -26,6 +26,7 @@ from app.database import (
     utc_now_iso,
 )
 from app.epub_builder import build_epubs
+from app.flaresolverr import flaresolverr
 from app.notifier import send_notification
 from app.parsers import BotProtectionError, ParseError, registry
 
@@ -166,69 +167,16 @@ def _build_headers(user_agent: str) -> Dict[str, str]:
 
 
 def apply_flaresolverr_setting(settings: Dict[str, str]) -> None:
-    """Point fetch_html at the FlareSolverr URL from Settings (empty = disabled)."""
-    global FLARESOLVERR_URL, _flaresolverr_session
-    url = (settings.get("flaresolverr_url") or "").strip().rstrip("/")
-    if url != FLARESOLVERR_URL:
-        FLARESOLVERR_URL = url
-        _flaresolverr_session = None
-
-
-_flaresolverr_session: Optional[str] = None
-_flaresolverr_lock = asyncio.Lock()
-
-
-async def _flaresolverr_request(payload: Dict[str, Any]) -> Dict[str, Any]:
-    async with httpx.AsyncClient(timeout=FLARESOLVERR_TIMEOUT_MS / 1000 + 15) as fs:
-        resp = await fs.post(f"{FLARESOLVERR_URL}/v1", json=payload)
-    try:
-        return resp.json()
-    except ValueError:
-        raise BotProtectionError(
-            f"FlareSolverr returned an invalid response (HTTP {resp.status_code})."
-        )
-
-
-async def _fetch_via_flaresolverr(url: str) -> Tuple[int, str]:
-    """Fetch a page through FlareSolverr, reusing one browser session for speed."""
-    global _flaresolverr_session
-    async with _flaresolverr_lock:
-        if not _flaresolverr_session:
-            try:
-                data = await _flaresolverr_request({"cmd": "sessions.create"})
-                _flaresolverr_session = data.get("session")
-            except httpx.HTTPError:
-                _flaresolverr_session = None  # fall back to sessionless requests
-
-    payload: Dict[str, Any] = {
-        "cmd": "request.get",
-        "url": url,
-        "maxTimeout": FLARESOLVERR_TIMEOUT_MS,
-    }
-    if _flaresolverr_session:
-        payload["session"] = _flaresolverr_session
-    try:
-        data = await _flaresolverr_request(payload)
-    except httpx.HTTPError as exc:
-        raise BotProtectionError(
-            f"Could not reach FlareSolverr at {FLARESOLVERR_URL}: {exc}"
-        )
-
-    if data.get("status") != "ok":
-        message = data.get("message", "unknown error")
-        if "session" in message.lower():
-            _flaresolverr_session = None  # session expired; recreate next call
-        raise BotProtectionError(f"FlareSolverr failed to solve the challenge: {message}")
-
-    solution = data.get("solution", {})
-    return int(solution.get("status", 200)), solution.get("response", "")
+    """Load FlareSolverr URL/tuning from Settings (empty URL = disabled). See app/flaresolverr.py."""
+    flaresolverr.configure(settings)
 
 
 async def fetch_html(client: httpx.AsyncClient, url: str) -> Tuple[int, str]:
-    # When FlareSolverr is configured, route page fetches through it so Cloudflare's
-    # challenge is solved by a real browser. Cover images still use the plain client.
-    if FLARESOLVERR_URL:
-        return await _fetch_via_flaresolverr(url)
+    # When FlareSolverr is configured, Cloudflare clearance is solved once per domain and its
+    # cookies are replayed with plain requests; FlareSolverr is only called when needed.
+    # Cover images always use the plain client.
+    if flaresolverr.enabled:
+        return await flaresolverr.fetch(client, url)
     resp = await client.get(url, follow_redirects=True)
     if resp.headers.get("cf-mitigated") == "challenge":
         raise BotProtectionError(
@@ -885,13 +833,18 @@ async def sync_book(
                 sync_progress.clear(book_id)
                 sync_progress.clear_cancel(book_id)
                 return {"status": "cancelled", "book_id": book_id, "downloaded": 0}
-            return await _run_sync_book_locked(
-                book_id=book_id,
-                db_path=db_path,
-                retry_attempt=retry_attempt,
-                schedule_retries=schedule_retries,
-                error_logs_dir=error_logs_dir,
-            )
+            apply_flaresolverr_setting(get_all_settings(db_path))
+            if flaresolverr.enabled:
+                await flaresolverr.health_check()
+            # One FlareSolverr browser session per sync run, always destroyed afterwards.
+            async with flaresolverr.run_scope(f"sync-book-{book_id}"):
+                return await _run_sync_book_locked(
+                    book_id=book_id,
+                    db_path=db_path,
+                    retry_attempt=retry_attempt,
+                    schedule_retries=schedule_retries,
+                    error_logs_dir=error_logs_dir,
+                )
 
 
 async def _run_sync_book_locked(
@@ -1369,7 +1322,9 @@ async def refetch_chapters(
                 sync_progress.clear(book_id)
                 sync_progress.clear_cancel(book_id)
                 return {"status": "cancelled", "book_id": book_id, "refetched": 0, "failed": 0}
-            return await _run_refetch_chapters_locked(book_id, chapter_ids, db_path=db_path)
+            apply_flaresolverr_setting(get_all_settings(db_path))
+            async with flaresolverr.run_scope(f"refetch-book-{book_id}"):
+                return await _run_refetch_chapters_locked(book_id, chapter_ids, db_path=db_path)
 
 
 async def _run_refetch_chapters_locked(
@@ -1531,9 +1486,19 @@ async def sync_all_books(
         book_ids = [r["id"] for r in rows]
 
     results = []
-    for bid in book_ids:
+    for idx, bid in enumerate(book_ids):
         if sync_progress.is_cancel_all():
             break
+        if flaresolverr.enabled:
+            if flaresolverr.is_paused():
+                add_log(
+                    f"Sync run stopped early: {flaresolverr.pause_message()}",
+                    level="error",
+                    db_path=db_path,
+                )
+                break
+            if idx > 0 and flaresolverr.book_delay_seconds:
+                await asyncio.sleep(flaresolverr.book_delay_seconds)  # be gentle between books
         res = await sync_book(bid, db_path=db_path)
         results.append(res)
     sync_progress.reset_cancel_all()

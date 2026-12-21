@@ -689,34 +689,6 @@ def test_sync_retry_and_stuck_chapter_diagnostic_log(tmp_path: Path, monkeypatch
 
 
 
-def test_fetch_html_uses_flaresolverr_when_configured(monkeypatch):
-    import asyncio
-
-    import app.sync_engine as se
-
-    calls = []
-
-    def respond(request):
-        body = __import__("json").loads(request.content)
-        calls.append(body["cmd"])
-        if body["cmd"] == "sessions.create":
-            return httpx.Response(200, json={"status": "ok", "session": "s1"})
-        assert body["session"] == "s1"
-        return httpx.Response(
-            200,
-            json={"status": "ok", "solution": {"status": 200, "response": "<html>ok</html>"}},
-        )
-
-    real = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", partial(real, transport=httpx.MockTransport(respond)))
-    monkeypatch.setattr(se, "FLARESOLVERR_URL", "http://flaresolverr:8191")
-    monkeypatch.setattr(se, "_flaresolverr_session", None)
-
-    status, text = asyncio.run(se.fetch_html(None, SAMPLE_BOOK_URL))
-    assert (status, text) == (200, "<html>ok</html>")
-    assert calls == ["sessions.create", "request.get"]
-
-
 def test_auto_ignore_rules_and_apply_on_demand(tmp_path):
     from app.parsers.base import ChapterRef
     from app.sync_engine import (

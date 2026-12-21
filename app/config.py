@@ -10,7 +10,7 @@ COVERS_DIR = DATA_DIR / "covers"
 ERROR_LOGS_DIR = DATA_DIR / "error_logs"
 # Optional FlareSolverr endpoint (e.g. http://flaresolverr:8191) used to bypass Cloudflare challenges.
 FLARESOLVERR_URL = os.environ.get("FLARESOLVERR_URL", "").rstrip("/")
-FLARESOLVERR_TIMEOUT_MS = int(os.environ.get("FLARESOLVERR_TIMEOUT_MS", "60000"))
+FLARESOLVERR_TIMEOUT_MS = int(os.environ.get("FLARESOLVERR_TIMEOUT_MS", "120000"))
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 DEFAULT_SETTINGS = {
@@ -65,6 +65,13 @@ DEFAULT_SETTINGS = {
     "notify_on_stubbed": "true",
     "notify_on_error": "true",
     "flaresolverr_url": FLARESOLVERR_URL,  # e.g. http://10.16.0.10:8191 (blank = direct requests)
+    # FlareSolverr tuning (see app/flaresolverr.py). Restart hook is env-only: FLARESOLVERR_RESTART_*.
+    "flaresolverr_timeout_ms": str(FLARESOLVERR_TIMEOUT_MS),  # maxTimeout sent per request
+    "flaresolverr_max_concurrency": "1",  # simultaneous FlareSolverr calls
+    "flaresolverr_book_delay_seconds": "5",  # pause between books in a sync-all run
+    "flaresolverr_max_retries": "3",  # attempts per solve (new session + exponential backoff)
+    "flaresolverr_failure_threshold": "3",  # consecutive failures before pausing
+    "flaresolverr_pause_minutes": "15",  # how long to pause after hitting the threshold
     "user_agent": (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
