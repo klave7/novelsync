@@ -133,7 +133,7 @@ def _write_single_epub(
 
     ebook = epub.EpubBook()
     vol_suffix = f"-vol{volume_num}" if volume_num is not None else ""
-    ebook.set_identifier(f"novelorbit-{book['id']}{vol_suffix}-{book['source_url']}")
+    ebook.set_identifier(f"booksync-{book['id']}{vol_suffix}-{book['source_url']}")
     ebook.set_title(display_title)
     ebook.set_language(language)
     ebook.add_author(book["author"] or "Unknown")

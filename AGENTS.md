@@ -1,7 +1,7 @@
-# AGENTS.md — NovelOrbit
+# AGENTS.md — BookSync
 
 ## Overview
-**NovelOrbit** is a self-hosted Docker web app (Python 3.12 + FastAPI + SQLite + APScheduler + Vanilla JS/CSS) that monitors web novels (starting with RoyalRoad), converts them to clean EPUBs for **BookOrbit**, checks daily for new chapters, preserves stubbed/removed chapters, and lets users ignore/restore non-story chapters.
+**BookSync** is a self-hosted Docker web app (Python 3.12 + FastAPI + SQLite + APScheduler + Vanilla JS/CSS) that monitors web novels (starting with RoyalRoad), converts them to clean EPUBs for **BookOrbit**, checks daily for new chapters, preserves stubbed/removed chapters, and lets users ignore/restore non-story chapters.
 
 - **GitHub Repo:** `https://github.com/klave7/novelorbit` (`main` branch)
 - **Container Image:** `ghcr.io/klave7/novelorbit:latest` (multi-arch `linux/amd64` + `linux/arm64`, built automatically on push to `main` via `.github/workflows/docker-publish.yml`)
@@ -45,6 +45,6 @@
 
 ## FlareSolverr (Cloudflare bypass)
 - `flaresolverr-zimaos.yml` is a standalone ZimaOS compose (port 8191) to import as a custom app.
-- NovelOrbit reads the endpoint from the **Settings > FlareSolverr URL** field (`flaresolverr_url` setting; default from `FLARESOLVERR_URL` env). `apply_flaresolverr_setting` in `app/sync_engine.py` applies it at the start of each add/sync/rebuild.
+- BookSync reads the endpoint from the **Settings > FlareSolverr URL** field (`flaresolverr_url` setting; default from `FLARESOLVERR_URL` env). `apply_flaresolverr_setting` in `app/sync_engine.py` applies it at the start of each add/sync/rebuild.
 - When set, `fetch_html` routes page fetches through FlareSolverr (`request.get`, shared browser session). Cover images still use plain `httpx`. Blank = old direct `httpx` path.
 - Optional `FLARESOLVERR_TIMEOUT_MS` (default 60000).

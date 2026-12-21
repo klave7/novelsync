@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from app.config import BOOK_OVERRIDE_KEYS, DB_PATH, DEFAULT_SETTINGS, ensure_dirs
+from app.config import BOOK_OVERRIDE_KEYS, DB_PATH, DEFAULT_SETTINGS, LEGACY_DB_PATH, ensure_dirs
 
 
 def utc_now_iso() -> str:
@@ -37,6 +37,16 @@ def db_session(db_path: Optional[Path] = None) -> Iterator[sqlite3.Connection]:
 
 def init_db(db_path: Optional[Path] = None) -> None:
     ensure_dirs()
+    # Seamless migration for existing installs upgrading from novelorbit.db -> booksync.db
+    if db_path is None and not DB_PATH.exists() and LEGACY_DB_PATH.exists():
+        try:
+            LEGACY_DB_PATH.rename(DB_PATH)
+            for suffix in ("-wal", "-shm"):
+                legacy_side = Path(f"{LEGACY_DB_PATH}{suffix}")
+                if legacy_side.exists():
+                    legacy_side.rename(Path(f"{DB_PATH}{suffix}"))
+        except OSError:
+            pass
     with db_session(db_path) as conn:
         conn.executescript(
             """

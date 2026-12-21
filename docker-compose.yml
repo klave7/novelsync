@@ -1,7 +1,7 @@
 services:
-  novelorbit:
+  booksync:
     build: .
-    container_name: novelorbit
+    container_name: booksync
     restart: unless-stopped
     ports:
       - "8765:8080"

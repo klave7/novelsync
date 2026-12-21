@@ -125,7 +125,7 @@ class RoyalRoadParser(BaseParser):
         if "Making sure you're not a bot!" in html or "Just a moment..." in html[:2000]:
             raise BotProtectionError(
                 f"RoyalRoad requires verification for this page (HTTP {status_code}). "
-                "RoyalRoad must permit automated access for NovelOrbit to fetch it."
+                "RoyalRoad must permit automated access for BookSync to fetch it."
             )
         super().check_bot_protection(html, status_code)
 

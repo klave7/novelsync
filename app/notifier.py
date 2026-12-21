@@ -46,12 +46,12 @@ async def _dispatch_webhook(
                 embed["url"] = book["source_url"]
             resp = await client.post(
                 url,
-                json={"username": "NovelOrbit", "embeds": [embed]},
+                json={"username": "BookSync", "embeds": [embed]},
             )
 
         elif notify_type == "ntfy":
             if not url:
-                return False, "ntfy topic URL is required (e.g. https://ntfy.sh/my-novelorbit)."
+                return False, "ntfy topic URL is required (e.g. https://ntfy.sh/my-booksync)."
             headers = {
                 "Title": title,
                 "Tags": "books" if event != "error" else "warning",
@@ -97,7 +97,7 @@ async def _dispatch_webhook(
             if token:
                 headers["Authorization"] = f"Bearer {token}"
             payload: Dict[str, Any] = {
-                "source": "NovelOrbit",
+                "source": "BookSync",
                 "event": event,
                 "title": title,
                 "message": message,
@@ -168,7 +168,7 @@ async def send_test_notification(settings: Dict[str, str]) -> Tuple[bool, str]:
             token=settings.get("notify_token", ""),
             user_key=settings.get("notify_user_key", ""),
             event="test",
-            title="NovelOrbit Test Notification",
+            title="BookSync Test Notification",
             message="Notifications are configured and working! You will receive alerts for new chapters, stubbed chapters, and sync errors.",
         )
     except Exception as exc:

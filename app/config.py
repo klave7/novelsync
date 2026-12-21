@@ -4,7 +4,8 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("DATA_DIR", str(BASE_DIR / "data")))
 DEFAULT_OUTPUT_DIR = os.environ.get("OUTPUT_DIR", str(BASE_DIR / "output"))
-DB_PATH = DATA_DIR / "novelorbit.db"
+DB_PATH = DATA_DIR / "booksync.db"
+LEGACY_DB_PATH = DATA_DIR / "novelorbit.db"
 COVERS_DIR = DATA_DIR / "covers"
 ERROR_LOGS_DIR = DATA_DIR / "error_logs"
 # Optional FlareSolverr endpoint (e.g. http://flaresolverr:8191) used to bypass Cloudflare challenges.
