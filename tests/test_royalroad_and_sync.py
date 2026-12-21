@@ -1114,4 +1114,52 @@ def test_title_based_book_detection_and_stub_intro_ignore(tmp_path, monkeypatch)
         assert r.json()["ignored_chapters"] == 3
 
 
+def test_stub_intro_no_false_positives_on_live_books():
+    from app.book_structure import detect_stub_intro_chapters
+
+    # 1. Non-stubbed book with a misleading number in a chapter title ("100 Years Later")
+    non_stubbed_chapters = [
+        {"id": 1, "title": "Chapter 1: Start", "volume_title": "", "downloaded": 0, "ignored": 0, "removed_upstream": 0},
+        {"id": 2, "title": "Chapter 2: Journey", "volume_title": "", "downloaded": 0, "ignored": 0, "removed_upstream": 0},
+        {"id": 3, "title": "100 Years Later", "volume_title": "", "downloaded": 0, "ignored": 0, "removed_upstream": 0},
+        {"id": 4, "title": "Chapter 3: Return", "volume_title": "", "downloaded": 0, "ignored": 0, "removed_upstream": 0},
+        {"id": 5, "title": "Chapter 4: Home", "volume_title": "", "downloaded": 0, "ignored": 0, "removed_upstream": 0},
+    ]
+    res_clean = detect_stub_intro_chapters({"title": "Normal Novel", "tags": "", "description": ""}, non_stubbed_chapters)
+    assert res_clean["chapter_ids"] == []
+
+    # 2. Bog Standard Isekai-style multi-book stub:
+    # Book 1 has 4 stub preview chapters; Book 5 is a full live book (20 chapters) that ALSO
+    # contains a mid-book "Book 4 Stubbed" announcement. Only Book 1's 4 chapters should be flagged!
+    bsi_chapters = [
+        {"id": i, "title": f"Chapter {i}", "volume_title": "Book 1: Scarred", "downloaded": 0, "ignored": 0, "removed_upstream": 0}
+        for i in range(1, 5)
+    ]
+    for j in range(1, 21):
+        title = "Book 4 Stubbed — Now on Amazon!" if j == 4 else f"Chapter {j}"
+        bsi_chapters.append(
+            {"id": 100 + j, "title": title, "volume_title": "Book 5: Current", "downloaded": 0, "ignored": 0, "removed_upstream": 0}
+        )
+    res_bsi = detect_stub_intro_chapters(
+        {"title": "Bog Standard Isekai", "tags": "Stub, LitRPG", "description": "Books 1-4 on Kindle Unlimited."},
+        bsi_chapters,
+    )
+    assert res_bsi["chapter_ids"] == [1, 2, 3, 4]
+
+    # 3. Non-stubbed multi-book series where Book 1 is full (20 chapters) -> 0 flagged
+    full_series = [
+        {"id": i, "title": f"Chapter {i}", "volume_title": "Book 1", "downloaded": 0, "ignored": 0, "removed_upstream": 0}
+        for i in range(1, 21)
+    ] + [
+        {"id": 100 + i, "title": f"Chapter {20 + i}", "volume_title": "Book 2", "downloaded": 0, "ignored": 0, "removed_upstream": 0}
+        for i in range(1, 21)
+    ]
+    res_full = detect_stub_intro_chapters(
+        {"title": "Full Unstubbed Series", "tags": "LitRPG", "description": ""},
+        full_series,
+    )
+    assert res_full["chapter_ids"] == []
+
+
+
 

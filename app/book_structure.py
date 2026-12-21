@@ -60,14 +60,11 @@ SHORTHAND_CH_NUM_RE = re.compile(
 )
 LEADING_NUM_RE = re.compile(r"^\s*(\d{1,5})\s*(?:[:.\-–—]|\s+\S)")
 
-# Stub / Amazon KU divider notice patterns
+# Stub / Amazon KU divider notice patterns (specifically notices about stubbed/removed chapters)
 STUB_NOTICE_RE = re.compile(
     r"(\bstub(bed|bing|s)?\b"
-    r"|\bkindle\s+unlimited\b"
-    r"|\bamazon\b.*\b(launch|release|available|stub|ku)\b"
-    r"|\bbook\s*\d+\s*(is\s+)?(now\s+)?(on\s+amazon|stubbed|removed|published)\b"
     r"|\bwhere\s+did\s+(the\s+)?chapters?\s+go\b"
-    r"|\bchapters?\s+removed\b)",
+    r"|\bchapters?\s+(have\s+been\s+)?removed\b)",
     re.IGNORECASE,
 )
 
@@ -174,90 +171,150 @@ def summarize_volumes(chapters: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]
     return ordered
 
 
+def _extract_volume_number(volume_title: str) -> Optional[int]:
+    if not volume_title:
+        return None
+    m = EXPLICIT_BOOK_RE.search(volume_title)
+    if m:
+        return _parse_book_token(m.group(2))
+    return None
+
+
 def detect_stub_intro_chapters(
     book: Dict[str, Any],
     chapters: Sequence[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """
     Detect leftover intro/sample preview chapters at the start of a stubbed book
-    (e.g., Book 1 Chapters 1-5 left online before a stub gap to Book 2 / Chapter 62).
+    (e.g., Book 1 Chapters 1-5 left online before a stub gap to Book 2+ / Chapter 62).
 
-    Never flags locally archived chapters (`downloaded == 1 and removed_upstream == 1`)
-    that BookSync preserved before stubbing.
+    Volume-aware and sequence-verified so it never sweeps into a non-stubbed live book
+    or misfires on mid-book announcements / numbers in story titles.
+    Never flags locally archived chapters (`downloaded == 1 and removed_upstream == 1`).
 
     Returns {"chapter_ids": List[int], "reason": str}.
     """
     if len(chapters) < 3:
         return {"chapter_ids": [], "reason": ""}
 
-    # Only consider chapters that are NOT locally archived pre-stub downloads
     def _eligible(ch: Dict[str, Any]) -> bool:
         return not (bool(ch.get("downloaded")) and bool(ch.get("removed_upstream")))
 
-    scan_limit = min(len(chapters) - 1, 30)
+    vols = summarize_volumes(chapters)
+    vol_counts: Dict[str, int] = {v["title"]: v["count"] for v in vols}
+    has_multi_vols = len(vols) >= 2
 
-    # Signal 1: Explicit stub / KU divider chapter near the start of the TOC
-    for idx in range(scan_limit):
-        title = str(chapters[idx].get("title") or "")
-        if STUB_NOTICE_RE.search(title):
-            # Include all eligible chapters up to and including the stub notice
+    def _in_full_volume(ch: Dict[str, Any]) -> bool:
+        vt = (ch.get("volume_title") or "").strip()
+        return bool(vt and vol_counts.get(vt, 0) >= 15)
+
+    # Signal 1 (Volume-aware): Leading partial volume(s) (<= 12 chapters each) followed by a full
+    # live volume (>= 15 chapters) on a stubbed fiction (stub/KU metadata OR skipped book numbers,
+    # e.g. Book 1 -> Book 4). Never touches any chapter in the full live volume.
+    if has_multi_vols and vols[0]["count"] <= 12:
+        meta_blob = " ".join(
+            [
+                str(book.get("title") or ""),
+                str(book.get("tags") or ""),
+                str(book.get("description") or ""),
+            ]
+        )
+        # Check if book numbers skip (e.g., Book 1 -> Book 3 or Book 4)
+        first_vnum = _extract_volume_number(vols[0]["title"])
+        next_vnum = _extract_volume_number(vols[1]["title"])
+        vol_num_skipped = (
+            first_vnum is not None
+            and next_vnum is not None
+            and (next_vnum - first_vnum) >= 2
+        )
+
+        # Collect leading partial volumes before the first full live volume
+        partial_vols: List[str] = []
+        found_full_after = False
+        for v in vols:
+            if v["count"] <= 12:
+                partial_vols.append(v["title"])
+            elif v["count"] >= 15:
+                found_full_after = True
+                break
+            else:
+                break
+
+        if partial_vols and found_full_after and (STUB_META_RE.search(meta_blob) or vol_num_skipped):
+            partial_set = set(partial_vols)
             ids = [
                 int(ch["id"])
-                for ch in chapters[: idx + 1]
-                if _eligible(ch) and ch.get("id") is not None
+                for ch in chapters
+                if (ch.get("volume_title") or "").strip() in partial_set
+                and _eligible(ch)
+                and ch.get("id") is not None
+            ]
+            if ids:
+                vol_desc = ", ".join(partial_vols)
+                return {
+                    "chapter_ids": ids,
+                    "reason": f"Partial stubbed volume(s) ({vol_desc}: {len(ids)} preview chapters)",
+                }
+
+    scan_limit = min(len(chapters) - 1, 15)
+
+    # Signal 2: Sequence-verified large forward jump in chapter numbering (>= 10 chapters skipped)
+    # near the start of the TOC (e.g., Ch 4 -> Ch 62 -> Ch 63).
+    numbered: List[Tuple[int, int]] = []
+    for idx in range(min(len(chapters), scan_limit + 5)):
+        num = extract_chapter_number(str(chapters[idx].get("title") or ""))
+        if num is not None:
+            numbered.append((idx, num))
+
+    for pos in range(len(numbered) - 1):
+        prev_idx, prev_num = numbered[pos]
+        curr_idx, curr_num = numbered[pos + 1]
+        if curr_idx > scan_limit:
+            break
+        # Must jump forward by >= 10 from an early chapter (<= 20)
+        if prev_num > 20 or (curr_num - prev_num) < 10:
+            continue
+        # Never treat an internal jump inside an already-full live volume as a stub gap
+        if has_multi_vols and _in_full_volume(chapters[prev_idx]):
+            continue
+        # Confirm the post-jump numbering actually continues sequentially (filters out "100 Years Later")
+        confirmed = False
+        for lookahead in range(pos + 2, min(pos + 4, len(numbered))):
+            _, next_num = numbered[lookahead]
+            if curr_num < next_num <= curr_num + 3:
+                confirmed = True
+                break
+        if not confirmed:
+            continue
+
+        ids = [
+            int(ch["id"])
+            for ch in chapters[:curr_idx]
+            if _eligible(ch) and not _in_full_volume(ch) and ch.get("id") is not None
+        ]
+        if ids:
+            return {
+                "chapter_ids": ids,
+                "reason": f"Chapter numbering jumps from {prev_num} to {curr_num} (stubbed gap)",
+            }
+
+    # Signal 3: Explicit stub/removal notice chapter near the very start (not inside a full live volume)
+    for idx in range(scan_limit):
+        ch = chapters[idx]
+        if has_multi_vols and _in_full_volume(ch):
+            # A stub announcement posted inside a live book is NOT a stub-intro boundary for that book
+            break
+        title = str(ch.get("title") or "")
+        if STUB_NOTICE_RE.search(title):
+            ids = [
+                int(c["id"])
+                for c in chapters[: idx + 1]
+                if _eligible(c) and not _in_full_volume(c) and c.get("id") is not None
             ]
             if ids:
                 return {
                     "chapter_ids": ids,
                     "reason": f"Stub notice '{title}' at chapter #{idx + 1}",
-                }
-
-    # Signal 2: Large forward jump in chapter numbering (>= 10 chapters skipped) near the start
-    prev_num: Optional[int] = None
-    prev_idx: Optional[int] = None
-    for idx in range(scan_limit + 1):
-        num = extract_chapter_number(str(chapters[idx].get("title") or ""))
-        if num is None:
-            continue
-        if prev_num is not None and prev_idx is not None:
-            gap = num - prev_num
-            if gap >= 10 and idx <= 25:
-                ids = [
-                    int(ch["id"])
-                    for ch in chapters[:idx]
-                    if _eligible(ch) and ch.get("id") is not None
-                ]
-                if ids:
-                    return {
-                        "chapter_ids": ids,
-                        "reason": f"Chapter numbering jumps from {prev_num} to {num} (stubbed gap)",
-                    }
-        prev_num = num
-        prev_idx = idx
-
-    # Signal 3: Book metadata mentions stub / KU AND first detected volume is a tiny sample (<= 12 ch)
-    meta_blob = " ".join(
-        [
-            str(book.get("title") or ""),
-            str(book.get("tags") or ""),
-            str(book.get("description") or ""),
-        ]
-    )
-    if STUB_META_RE.search(meta_blob):
-        vols = summarize_volumes(chapters)
-        if len(vols) >= 2 and vols[0]["count"] <= 12 and any(v["count"] >= 15 for v in vols[1:]):
-            first_vol = vols[0]["title"]
-            ids = [
-                int(ch["id"])
-                for ch in chapters
-                if (ch.get("volume_title") or "").strip() == first_vol
-                and _eligible(ch)
-                and ch.get("id") is not None
-            ]
-            if ids:
-                return {
-                    "chapter_ids": ids,
-                    "reason": f"Partial first volume '{first_vol}' ({len(ids)} preview chapters) on a stubbed fiction",
                 }
 
     return {"chapter_ids": [], "reason": ""}
