@@ -1581,6 +1581,66 @@ def test_implicit_book_one_before_book_two_in_titles_and_volumes(tmp_path):
     assert infer_volumes_from_titles(stray_titles) == ["", "", "", ""]
 
 
+def test_end_and_beginning_of_book_boundary_markers():
+    from app.book_structure import infer_volumes_from_titles, resolve_chapter_volumes
+
+    # Case 1: "End of Book 4" followed by "Beginning of Book 5" with untagged chapters before/after
+    titles_pair = [
+        "Chapter 180 — The Siege",
+        "Chapter 181 — Victory",
+        "Chapter 182 — End of Book 4",
+        "Chapter 183 — Beginning of Book 5",
+        "Chapter 184 — New Horizons",
+    ]
+    assert infer_volumes_from_titles(titles_pair) == [
+        "Book 4",
+        "Book 4",
+        "Book 4",
+        "Book 5",
+        "Book 5",
+    ]
+
+    # Case 2: Only "End of Book 4" marker (no "Beginning of Book 5" on the next chapter)
+    titles_end_only = [
+        "Chapter 180 — The Siege",
+        "Chapter 181 — End of Book 4",
+        "Chapter 182 — A New Dawn",
+        "Chapter 183 — Journey West",
+    ]
+    assert infer_volumes_from_titles(titles_end_only) == [
+        "Book 4",
+        "Book 4",
+        "Book 5",
+        "Book 5",
+    ]
+
+    # Case 3: Multiple end markers in sequence ("End of Book 3", ..., "End of Book 4", ...)
+    titles_multi_end = [
+        "Chapter 100 — Climax",
+        "Chapter 101 — Book 3 Finale",
+        "Chapter 102 — Quiet Days",
+        "Chapter 103 — End of Book 4",
+        "Chapter 104 — Into the Void",
+    ]
+    assert infer_volumes_from_titles(titles_multi_end) == [
+        "Book 3",
+        "Book 3",
+        "Book 4",
+        "Book 4",
+        "Book 5",
+    ]
+
+    # Case 4: RoyalRoad explicit Book 7 ending with "[END OF BOOK 7]" -> untagged next chapters become Book 8
+    rr_chapters = [
+        {"title": "Chapter 829", "volume_title": "Book 7"},
+        {"title": "[END OF BOOK 7] Chapter 830", "volume_title": "Book 7"},
+        {"title": "Chapter 831", "volume_title": ""},
+        {"title": "Chapter 832", "volume_title": ""},
+    ]
+    assert resolve_chapter_volumes(rr_chapters) == ["Book 7", "Book 7", "Book 8", "Book 8"]
+
+
+
 
 
 
