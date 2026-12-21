@@ -231,6 +231,44 @@ def extract_chapter_number(title: str) -> Optional[int]:
     return None
 
 
+def _find_leading_stub_cutoff(titles: Sequence[str]) -> int:
+    """
+    Detect a clear stub boundary near the start of a chapter list (first 15 chapters):
+      1. A sequence-verified large forward chapter-number jump (>= 10 skipped from <= 20,
+         e.g. Ch 5 -> Ch 180 -> Ch 181), returning the index of the first live chapter.
+      2. An explicit stub/removal notice chapter (e.g. 'Book 1-3 Stubbed'), returning
+         the index right after the notice.
+    Returns 0 if no stub boundary is present.
+    """
+    if len(titles) < 3:
+        return 0
+    scan_limit = min(len(titles) - 1, 15)
+
+    numbered: List[Tuple[int, int]] = []
+    for idx in range(min(len(titles), scan_limit + 5)):
+        num = extract_chapter_number(str(titles[idx] or ""))
+        if num is not None:
+            numbered.append((idx, num))
+
+    for pos in range(len(numbered) - 1):
+        prev_idx, prev_num = numbered[pos]
+        curr_idx, curr_num = numbered[pos + 1]
+        if curr_idx > scan_limit:
+            break
+        if prev_num > 20 or (curr_num - prev_num) < 10:
+            continue
+        for lookahead in range(pos + 2, min(pos + 4, len(numbered))):
+            _, next_num = numbered[lookahead]
+            if curr_num < next_num <= curr_num + 3:
+                return curr_idx
+
+    for idx in range(scan_limit):
+        if STUB_NOTICE_RE.search(str(titles[idx] or "")):
+            return idx + 1
+
+    return 0
+
+
 def resolve_chapter_volumes(chapters: Sequence[Dict[str, Any]]) -> List[str]:
     """
     Resolve an effective volume/book label for every chapter in reading order.
@@ -242,53 +280,68 @@ def resolve_chapter_volumes(chapters: Sequence[Dict[str, Any]]) -> List[str]:
           use that label and carry it forward across subsequent unassigned chapters.
         * Otherwise, group trailing unassigned chapters under 'Ongoing'.
     - If no chapter has an explicit volume_title, fall back to infer_volumes_from_titles().
+    - Never merges leading stubbed preview chapters (before a verified stub gap or stub
+      notice) into the live book that follows the gap.
     """
     if not chapters:
         return []
 
+    titles = [ch.get("title") or "" for ch in chapters]
     raw_vols = [(ch.get("volume_title") or "").strip() for ch in chapters]
     if not any(raw_vols):
-        return infer_volumes_from_titles([ch.get("title") or "" for ch in chapters])
+        resolved = infer_volumes_from_titles(titles)
+    else:
+        resolved = []
+        seen_explicit = False
+        trailing_inferred = ""
+        first_explicit_idx = next((i for i, v in enumerate(raw_vols) if v), 0)
+        first_explicit = raw_vols[first_explicit_idx]
+        first_kind, first_num = _extract_volume_kind_and_number(first_explicit)
+        leading_fallback = (
+            f"{first_kind} 1"
+            if first_explicit_idx > 0 and first_num is not None and first_num >= 2
+            else first_explicit
+        )
 
-    resolved: List[str] = []
-    seen_explicit = False
-    trailing_inferred = ""
-    first_explicit_idx = next((i for i, v in enumerate(raw_vols) if v), 0)
-    first_explicit = raw_vols[first_explicit_idx]
-    first_kind, first_num = _extract_volume_kind_and_number(first_explicit)
-    leading_fallback = (
-        f"{first_kind} 1"
-        if first_explicit_idx > 0 and first_num is not None and first_num >= 2
-        else first_explicit
-    )
+        for ch, rv in zip(chapters, raw_vols):
+            ch_title = ch.get("title") or ""
+            if rv:
+                seen_explicit = True
+                trailing_inferred = ""
+                resolved.append(rv)
+                if is_end_of_book_title(ch_title):
+                    end_lbl = extract_book_label_from_title(ch_title) or rv
+                    kind, num = _extract_volume_kind_and_number(end_lbl)
+                    if num is not None:
+                        trailing_inferred = f"{kind} {num + 1}"
+            elif not seen_explicit:
+                # Leading unlabeled chapters before the first tagged book:
+                # if the first tagged book is Book 2+, treat leading chapters as Book 1;
+                # otherwise (e.g. Prologue before Book 1) keep them in Book 1.
+                title_lbl = extract_book_label_from_title(ch_title)
+                resolved.append(title_lbl or leading_fallback)
+            else:
+                # Unassigned chapter AFTER a tagged book — do NOT merge into the previous book!
+                title_lbl = extract_book_label_from_title(ch_title)
+                if title_lbl:
+                    trailing_inferred = title_lbl
+                resolved.append(trailing_inferred or "Ongoing")
+                if title_lbl and is_end_of_book_title(ch_title):
+                    kind, num = _extract_volume_kind_and_number(title_lbl)
+                    if num is not None:
+                        trailing_inferred = f"{kind} {num + 1}"
 
-    for ch, rv in zip(chapters, raw_vols):
-        ch_title = ch.get("title") or ""
-        if rv:
-            seen_explicit = True
-            trailing_inferred = ""
-            resolved.append(rv)
-            if is_end_of_book_title(ch_title):
-                end_lbl = extract_book_label_from_title(ch_title) or rv
-                kind, num = _extract_volume_kind_and_number(end_lbl)
-                if num is not None:
-                    trailing_inferred = f"{kind} {num + 1}"
-        elif not seen_explicit:
-            # Leading unlabeled chapters before the first tagged book:
-            # if the first tagged book is Book 2+, treat leading chapters as Book 1;
-            # otherwise (e.g. Prologue before Book 1) keep them in Book 1.
-            title_lbl = extract_book_label_from_title(ch_title)
-            resolved.append(title_lbl or leading_fallback)
-        else:
-            # Unassigned chapter AFTER a tagged book — do NOT merge into the previous book!
-            title_lbl = extract_book_label_from_title(ch_title)
-            if title_lbl:
-                trailing_inferred = title_lbl
-            resolved.append(trailing_inferred or "Ongoing")
-            if title_lbl and is_end_of_book_title(ch_title):
-                kind, num = _extract_volume_kind_and_number(title_lbl)
-                if num is not None:
-                    trailing_inferred = f"{kind} {num + 1}"
+    # Safeguard: if stubbed preview chapters precede a verified stub gap / stub notice
+    # and would otherwise be merged into the live book after the gap, separate them.
+    # Only applies when all chapters before the cutoff share live_vol (i.e. no earlier
+    # book boundary already separated them — prevents splitting a live book on a mid-book
+    # stub announcement like "Book 4 Stubbed" posted inside Book 5).
+    stub_cutoff = _find_leading_stub_cutoff(titles)
+    if 0 < stub_cutoff < len(resolved):
+        live_vol = resolved[stub_cutoff]
+        if live_vol and all(v == live_vol for v in resolved[:stub_cutoff]):
+            for i in range(stub_cutoff):
+                resolved[i] = "Stub Preview"
 
     return resolved
 
@@ -340,17 +393,18 @@ def detect_stub_intro_chapters(
     def _eligible(ch: Dict[str, Any]) -> bool:
         return not (bool(ch.get("downloaded")) and bool(ch.get("removed_upstream")))
 
+    resolved = resolve_chapter_volumes(chapters)
     vols = summarize_volumes(chapters)
     vol_counts: Dict[str, int] = {v["title"]: v["count"] for v in vols}
     has_multi_vols = len(vols) >= 2
 
-    def _in_full_volume(ch: Dict[str, Any]) -> bool:
-        vt = (ch.get("volume_title") or "").strip()
+    def _in_full_volume(idx: int) -> bool:
+        vt = resolved[idx] if 0 <= idx < len(resolved) else ""
         return bool(vt and vol_counts.get(vt, 0) >= 15)
 
     # Signal 1 (Volume-aware): Leading partial volume(s) (<= 12 chapters each) followed by a full
     # live volume (>= 15 chapters) on a stubbed fiction (stub/KU metadata OR skipped book numbers,
-    # e.g. Book 1 -> Book 4). Never touches any chapter in the full live volume.
+    # e.g. Book 1 -> Book 4, OR explicit Stub Preview group). Never touches any chapter in the full live volume.
     if has_multi_vols and vols[0]["count"] <= 12:
         meta_blob = " ".join(
             [
@@ -380,12 +434,15 @@ def detect_stub_intro_chapters(
             else:
                 break
 
-        if partial_vols and found_full_after and (STUB_META_RE.search(meta_blob) or vol_num_skipped):
+        has_stub_preview_vol = any(v == "Stub Preview" for v in partial_vols)
+        if partial_vols and found_full_after and (
+            STUB_META_RE.search(meta_blob) or vol_num_skipped or has_stub_preview_vol
+        ):
             partial_set = set(partial_vols)
             ids = [
                 int(ch["id"])
-                for ch in chapters
-                if (ch.get("volume_title") or "").strip() in partial_set
+                for idx, ch in enumerate(chapters)
+                if resolved[idx] in partial_set
                 and _eligible(ch)
                 and ch.get("id") is not None
             ]
@@ -415,7 +472,7 @@ def detect_stub_intro_chapters(
         if prev_num > 20 or (curr_num - prev_num) < 10:
             continue
         # Never treat an internal jump inside an already-full live volume as a stub gap
-        if has_multi_vols and _in_full_volume(chapters[prev_idx]):
+        if has_multi_vols and _in_full_volume(prev_idx):
             continue
         # Confirm the post-jump numbering actually continues sequentially (filters out "100 Years Later")
         confirmed = False
@@ -429,8 +486,8 @@ def detect_stub_intro_chapters(
 
         ids = [
             int(ch["id"])
-            for ch in chapters[:curr_idx]
-            if _eligible(ch) and not _in_full_volume(ch) and ch.get("id") is not None
+            for idx, ch in enumerate(chapters[:curr_idx])
+            if _eligible(ch) and not _in_full_volume(idx) and ch.get("id") is not None
         ]
         if ids:
             return {
@@ -441,15 +498,15 @@ def detect_stub_intro_chapters(
     # Signal 3: Explicit stub/removal notice chapter near the very start (not inside a full live volume)
     for idx in range(scan_limit):
         ch = chapters[idx]
-        if has_multi_vols and _in_full_volume(ch):
+        if has_multi_vols and _in_full_volume(idx):
             # A stub announcement posted inside a live book is NOT a stub-intro boundary for that book
             break
         title = str(ch.get("title") or "")
         if STUB_NOTICE_RE.search(title):
             ids = [
                 int(c["id"])
-                for c in chapters[: idx + 1]
-                if _eligible(c) and not _in_full_volume(c) and c.get("id") is not None
+                for i, c in enumerate(chapters[: idx + 1])
+                if _eligible(c) and not _in_full_volume(i) and c.get("id") is not None
             ]
             if ids:
                 return {

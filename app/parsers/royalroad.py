@@ -208,6 +208,13 @@ class RoyalRoadParser(BaseParser):
                 seen.add(t)
                 tags.append(t)
 
+        # RoyalRoad renders the "STUB" status badge in div.fiction-info / .fic-header outside span.tags
+        for el in soup.select("div.fiction-info .label, .fic-header .label"):
+            t = _collapse_ws(el.get_text())
+            if t.lower() == "stub" and "Stub" not in seen:
+                seen.add("Stub")
+                tags.append("Stub")
+
         if not tags and jsonld and isinstance(jsonld.get("genre"), list):
             for g in jsonld["genre"]:
                 g_str = str(g)

@@ -1640,6 +1640,51 @@ def test_end_and_beginning_of_book_boundary_markers():
     assert resolve_chapter_volumes(rr_chapters) == ["Book 7", "Book 7", "Book 8", "Book 8"]
 
 
+def test_stub_preview_never_merged_into_next_book_and_rr_stub_badge():
+    from app.book_structure import detect_stub_intro_chapters, resolve_chapter_volumes
+    from app.parsers.royalroad import RoyalRoadParser
+
+    # 1. RoyalRoad parser captures the "STUB" status badge in div.fiction-info
+    rr_html = """
+    <html><body>
+      <div class="fic-header"><h1>Stubbed Epic</h1><h4><a href="/profile/1">Author</a></h4></div>
+      <div class="fiction-info">
+        <span class="label label-default label-sm bg-blue-hoki">STUB</span>
+        <span class="tags"><a class="fiction-tag">Fantasy</a></span>
+      </div>
+      <script>window.chapters = [{"id": 1, "title": "Chapter 1", "url": "/fiction/1/stubbed-epic/chapter/1/ch1"}];</script>
+    </body></html>
+    """
+    meta = RoyalRoadParser().parse_book_page(rr_html, "https://www.royalroad.com/fiction/1/stubbed-epic")
+    assert "Stub" in meta.tags
+    assert "Fantasy" in meta.tags
+
+    # 2. Stubbed preview (Ch 1-4) -> jump to Ch 180..200 (ending with "End of Book 4") -> "Beginning of Book 5"
+    chapters = (
+        [{"id": i, "title": f"Chapter {i}", "volume_title": "", "downloaded": 0, "removed_upstream": 0} for i in range(1, 5)]
+        + [{"id": 100 + i, "title": f"Chapter {180 + i}", "volume_title": "", "downloaded": 0, "removed_upstream": 0} for i in range(20)]
+        + [{"id": 200, "title": "Chapter 200 — End of Book 4", "volume_title": "", "downloaded": 0, "removed_upstream": 0}]
+        + [{"id": 201, "title": "Chapter 201 — Beginning of Book 5", "volume_title": "", "downloaded": 0, "removed_upstream": 0}]
+        + [{"id": 202 + i, "title": f"Chapter {202 + i}", "volume_title": "", "downloaded": 0, "removed_upstream": 0} for i in range(5)]
+    )
+    resolved = resolve_chapter_volumes(chapters)
+    assert resolved[:4] == ["Stub Preview"] * 4
+    assert resolved[4:25] == ["Book 4"] * 21
+    assert resolved[25:] == ["Book 5"] * 6
+
+    stub_res = detect_stub_intro_chapters({"title": "Stubbed Epic", "tags": "Stub, Fantasy", "description": ""}, chapters)
+    assert stub_res["chapter_ids"] == [1, 2, 3, 4]
+
+    # 3. Stub-tagged book with untagged preview Ch 1-3 followed by "Book 2, Chapter 1..20"
+    chapters_b2 = (
+        [{"id": i, "title": f"Chapter {i}", "volume_title": "", "downloaded": 0, "removed_upstream": 0} for i in range(1, 4)]
+        + [{"id": 10 + i, "title": f"Book 2, Chapter {i}", "volume_title": "", "downloaded": 0, "removed_upstream": 0} for i in range(1, 21)]
+    )
+    stub_b2 = detect_stub_intro_chapters({"title": "Stubbed Epic", "tags": "Stub, Fantasy", "description": ""}, chapters_b2)
+    assert stub_b2["chapter_ids"] == [1, 2, 3]
+
+
+
 
 
 
