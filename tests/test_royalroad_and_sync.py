@@ -1689,6 +1689,51 @@ def test_stub_preview_never_merged_into_next_book_and_rr_stub_badge():
     assert stub_b2["chapter_ids"] == [1, 2, 3]
 
 
+def test_series_index_matches_book_number_across_title_formats(tmp_path):
+    from app.epub_builder import _resolve_series_index, build_epubs
+
+    assert _resolve_series_index("Book #4 - Chapters 101 - 150", 1) == "4"
+    assert _resolve_series_index("Book Four: Awakening - Chapters 101 - 150", 1) == "4"
+    assert _resolve_series_index("Arc 4: The Storm - Chapters 101 - 150", 1) == "4"
+    assert _resolve_series_index("Part 5 - Chapters 151 - 200", 2) == "5"
+    assert _resolve_series_index("4: The Reckoning - Chapters 101 - 150", 1) == "4"
+    assert _resolve_series_index("VI - Final Horizon - Chapters 201 - 250", 3) == "6"
+    assert _resolve_series_index("Book 14 - Chapters 401 - 450", 1) == "14"
+    assert _resolve_series_index("He Who Fights With Monsters 11 - Chapters 801 - 850", 1) == "11"
+    assert _resolve_series_index("Book 4 - Part 2 - Chapters 121 - 140", 1) == "4.2"
+    assert _resolve_series_index("Chapters 1 - 50", 1) == "1"
+
+    # Full EPUB build with RoyalRoad volumes named "Arc 4", "Arc 5", "Arc 6" (Books 1-3 stubbed)
+    book = {
+        "id": 77,
+        "title": "Stubbed Series",
+        "author": "Author",
+        "source_url": "https://www.royalroad.com/fiction/77777/stubbed-series",
+    }
+    chapters = [
+        {"title": "Ch 101", "chapter_order": 101, "volume_title": "Arc 4: Dawn", "content_html": "<p>a</p>"},
+        {"title": "Ch 151", "chapter_order": 151, "volume_title": "Arc 5: Dusk", "content_html": "<p>b</p>"},
+        {"title": "Ch 201", "chapter_order": 201, "volume_title": "Arc 6: Night", "content_html": "<p>c</p>"},
+        {"title": "Ch 251", "chapter_order": 251, "volume_title": "", "content_html": "<p>d</p>"},
+    ]
+    paths = build_epubs(
+        book,
+        chapters,
+        output_dir=str(tmp_path / "out"),
+        layout="flat",
+        epub_options={"split_by_book": True},
+        hash_dir=tmp_path / "hashes",
+    )
+    assert len(paths) == 4
+    expected_indices = ["4", "5", "6", "7"]
+    for p, expected_idx in zip(paths, expected_indices):
+        with zipfile.ZipFile(p, "r") as zf:
+            opf = zf.read("EPUB/content.opf").decode("utf-8")
+            assert f'name="calibre:series_index" content="{expected_idx}"' in opf
+            assert f'property="group-position">{expected_idx}<' in opf
+
+
+
 
 
 

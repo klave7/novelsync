@@ -14,6 +14,14 @@ WORD_TO_NUM = {
     "ten": 10,
     "eleven": 11,
     "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
 }
 
 ROMAN_TO_NUM = {
@@ -32,14 +40,26 @@ ROMAN_TO_NUM = {
     "XIII": 13,
     "XIV": 14,
     "XV": 15,
+    "XVI": 16,
+    "XVII": 17,
+    "XVIII": 18,
+    "XIX": 19,
+    "XX": 20,
 }
 
+_NUM_TOKEN_PATTERN = (
+    r"\d+"
+    r"|XX|XIX|XVIII|XVII|XVI|XV|XIV|XIII|XII|XI|IX|VIII|VII|VI|IV|III|II|I|X|V"
+    r"|Twenty|Nineteen|Eighteen|Seventeen|Sixteen|Fifteen|Fourteen|Thirteen"
+    r"|Twelve|Eleven|Ten|Nine|Eight|Seven|Six|Five|Four|Three|Two|One"
+)
+
 # Explicit Book / Volume marker in chapter title, e.g.:
-# "Book 1: Chapter 1", "[Book 2] The Storm", "Volume 3 - Ch 1", "Vol. II: Beginning", "Book One: Awakening"
+# "Book 1: Chapter 1", "Book #4", "[Book 2] The Storm", "Volume 3 - Ch 1", "Vol. II: Beginning", "Book One: Awakening"
 EXPLICIT_BOOK_RE = re.compile(
-    r"(?:^|[\[\(\-–—:\s|/])(Book|Volume|Vol\.?)\s*"
-    r"(\d+|XII|XI|IX|VIII|VII|VI|IV|III|II|I|X|V|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Eleven|Twelve)"
-    r"(?=$|[\]\)\s:\-–—.,|/])",
+    r"(?:^|[\[\(\-–—:\s|/])(Book|Volume|Vol\.?)\s*(?:#|No\.?\s*)?"
+    r"(" + _NUM_TOKEN_PATTERN + r")"
+    r"(?=$|[\]\)\s:\-–—.,|/;!?'\"’])",
     re.IGNORECASE,
 )
 

@@ -9,10 +9,67 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ebooklib import epub
 
-from app.book_structure import EXPLICIT_BOOK_RE, _parse_book_token, resolve_chapter_volumes
+from app.book_structure import EXPLICIT_BOOK_RE, _NUM_TOKEN_PATTERN, _parse_book_token, resolve_chapter_volumes
 from app.config import EPUB_HASHES_DIR
 
-PART_NUM_RE = re.compile(r"\bPart\s*0*(\d+)\b", re.IGNORECASE)
+PART_NUM_RE = re.compile(r"\bPart\s*(?:#|No\.?\s*)?0*(\d+)\b", re.IGNORECASE)
+CHAPTER_RANGE_SUFFIX_RE = re.compile(r"\s*[-–—]\s*Chapters?\s+\d+(?:\s*[-–—]\s*\d+)?\s*$", re.IGNORECASE)
+EXTENDED_SERIES_NUM_RE = re.compile(
+    r"(?:^|[\[\(\-–—:\s|/])(?:Arc|Part|Act|Season|Tome|Saga|Year|Cycle|Story|Installment)\s*(?:#|No\.?\s*)?"
+    r"(" + _NUM_TOKEN_PATTERN + r")"
+    r"(?=$|[\]\)\s:\-–—.,|/;!?'\"’])",
+    re.IGNORECASE,
+)
+LEADING_SERIES_NUM_RE = re.compile(
+    r"^\s*(?:#|No\.?\s*)?(" + _NUM_TOKEN_PATTERN + r")(?:\s*(?:[:.\-–—\)]|$))",
+    re.IGNORECASE,
+)
+TRAILING_SERIES_NUM_RE = re.compile(r"(?:^|\s)(?:#)?0*(\d{1,2})\s*$")
+
+
+def extract_series_number(label: str) -> Optional[int]:
+    """
+    Extract the book/series number from a volume label or title, ignoring trailing
+    '- Chapters X - Y' spans. Handles:
+      - 'Book 4', 'Book #4', 'Book IV', 'Book Four', 'Volume 4', 'Vol. 4'
+      - 'Arc 4', 'Part 4', 'Act 4', 'Season 4', 'Tome 4', 'Saga 4', 'Year 4'
+      - '4: The Reckoning', '4 - The Reckoning', 'IV: Awakening', '04. Title'
+      - 'He Who Fights With Monsters 4'
+    """
+    if not label:
+        return None
+    base = CHAPTER_RANGE_SUFFIX_RE.sub("", label).strip()
+    if not base or base.lower() in ("ongoing", "stub preview"):
+        return None
+    # Do not confuse bare "Chapters 1 - 50" with a book number
+    if re.match(r"^Chapters?\s+\d+", base, re.IGNORECASE):
+        return None
+
+    m = EXPLICIT_BOOK_RE.search(base)
+    if m:
+        num = _parse_book_token(m.group(2))
+        if num is not None:
+            return num
+
+    m2 = EXTENDED_SERIES_NUM_RE.search(base)
+    if m2:
+        num = _parse_book_token(m2.group(1))
+        if num is not None:
+            return num
+
+    m3 = LEADING_SERIES_NUM_RE.match(base)
+    if m3:
+        num = _parse_book_token(m3.group(1))
+        if num is not None:
+            return num
+
+    m4 = TRAILING_SERIES_NUM_RE.search(base)
+    if m4:
+        num = int(m4.group(1))
+        if 1 <= num <= 99:
+            return num
+
+    return None
 
 
 def _resolve_series_index(
@@ -23,20 +80,22 @@ def _resolve_series_index(
     """
     Determine the numeric series index for a split EPUB:
     - 'Book 4: Nightmares - Chapters 101 - 150' -> '4' (or '4.2' if sub_part_num=2)
+    - 'Arc 4 - Chapters 101 - 150'              -> '4'
+    - '4: The Reckoning - Chapters 101 - 150'   -> '4'
     - 'Chapters 1 - 50'                         -> '1' (via volume_num)
     - Fallback                                  -> str(volume_num)
     """
     if volume_label:
-        m = EXPLICIT_BOOK_RE.search(volume_label)
-        if m:
-            bnum = _parse_book_token(m.group(2))
-            if bnum is not None:
-                if sub_part_num is not None:
-                    return f"{bnum}.{sub_part_num}"
+        bnum = extract_series_number(volume_label)
+        if bnum is not None:
+            if sub_part_num is not None:
+                return f"{bnum}.{sub_part_num}"
+            # Only append ".Part" sub-index when Book/Volume was explicitly named separately from Part
+            if EXPLICIT_BOOK_RE.search(volume_label):
                 pm = PART_NUM_RE.search(volume_label)
                 if pm:
                     return f"{bnum}.{int(pm.group(1))}"
-                return str(bnum)
+            return str(bnum)
     if volume_num is not None:
         if sub_part_num is not None:
             return f"{volume_num}.{sub_part_num}"
@@ -778,8 +837,7 @@ def build_epubs(
                 cursor = 1
                 last_explicit_book_num: Optional[int] = None
                 for vol_label, vol_chapters in ordered_groups:
-                    m_b = EXPLICIT_BOOK_RE.search(vol_label)
-                    bnum_here = _parse_book_token(m_b.group(2)) if m_b else None
+                    bnum_here = extract_series_number(vol_label)
                     if bnum_here is not None:
                         last_explicit_book_num = bnum_here
                         fallback_idx: Optional[int] = None
