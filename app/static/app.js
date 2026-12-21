@@ -172,6 +172,58 @@ async function loadLibrary() {
   }
 }
 
+function renderBookTags(tagsStr, { maxVisible = 6, clickable = false } = {}) {
+  const raw = String(tagsStr || "")
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (raw.length === 0) return "";
+
+  const statusOrder = {
+    stub: 0,
+    hiatus: 1,
+    dropped: 2,
+    inactive: 3,
+    completed: 4,
+    ongoing: 5,
+  };
+  const sorted = [...raw].sort((a, b) => {
+    const ka = a.toLowerCase();
+    const kb = b.toLowerCase();
+    const oa = Object.prototype.hasOwnProperty.call(statusOrder, ka) ? statusOrder[ka] : 99;
+    const ob = Object.prototype.hasOwnProperty.call(statusOrder, kb) ? statusOrder[kb] : 99;
+    return oa - ob;
+  });
+
+  const shown = maxVisible > 0 ? sorted.slice(0, maxVisible) : sorted;
+  const hidden = maxVisible > 0 ? sorted.slice(maxVisible) : [];
+
+  const chipClass = (tag) => {
+    const low = tag.toLowerCase();
+    if (low === "stub" || low === "dropped") return "tag-chip tag-chip-warn";
+    if (low === "hiatus" || low === "inactive") return "tag-chip tag-chip-amber";
+    if (low === "completed") return "tag-chip tag-chip-ok";
+    if (low === "ongoing") return "tag-chip tag-chip-info";
+    return "tag-chip";
+  };
+
+  const chips = shown.map((tag) => {
+    const cls = `${chipClass(tag)}${clickable ? " tag-chip-btn" : ""}`;
+    if (clickable) {
+      return `<button type="button" class="${cls}" data-filter-tag="${escapeHtml(tag)}" title="Filter library by '${escapeHtml(tag)}'">${escapeHtml(tag)}</button>`;
+    }
+    return `<span class="${cls}">${escapeHtml(tag)}</span>`;
+  });
+
+  if (hidden.length > 0) {
+    chips.push(
+      `<span class="tag-chip" title="${escapeHtml(hidden.join(", "))}">+${hidden.length}</span>`
+    );
+  }
+
+  return `<div class="book-tags-row">${chips.join("")}</div>`;
+}
+
 function renderLibrary() {
   const grid = document.getElementById("bookGrid");
   const empty = document.getElementById("emptyLibrary");
@@ -231,7 +283,7 @@ function renderLibrary() {
     if (filt === "paused") return !b.auto_sync && !b.completed;
     if (filt === "completed") return Boolean(b.completed);
     if (filt === "error") return b.status === "error";
-    if (filt === "stubbed") return (b.archived_chapters || 0) > 0;
+    if (filt === "stubbed") return (b.archived_chapters || 0) > 0 || /\bstub\b/i.test(b.tags || "");
     if (filt === "custom_schedule") return Boolean((b.sync_time || "").trim());
     return true;
   });
@@ -317,6 +369,7 @@ function renderLibrary() {
       const isManualSync = Boolean(book.progress && book.progress.is_manual !== false);
       const isPausedSync = Boolean(book.progress && book.progress.phase === "paused");
       const lastUpdate = formatLastUpdateAgo(book.last_chapter_published_at);
+      const tagsHtml = renderBookTags(book.tags, { maxVisible: 6, clickable: true });
 
       return `
         <article class="book-card">
@@ -332,6 +385,7 @@ function renderLibrary() {
                 ${book.hold_epub_updates ? `<span class="badge badge-amber" title="Marked as Reading — EPUB updates held while daily syncs continue archiving chapters">📖 Reading</span>` : ""}
                 ${archivedBadge}
               </div>
+              ${tagsHtml}
               <div class="book-meta-line">
                 ${formatNumber(book.included_chapters)} / ${formatNumber(book.total_chapters)} chapters in EPUB
                 ${book.ignored_chapters > 0 ? ` · ${book.ignored_chapters} ignored` : ""}
@@ -522,6 +576,7 @@ function renderBookDetail() {
         ${b.hold_epub_updates ? `<span class="badge badge-amber" title="Marked as Reading — new chapters are archived locally without overwriting the EPUB">📖 Reading (EPUB Held)</span>` : ""}
         ${b.ignored_chapters > 0 ? `<span class="badge badge-muted">${b.ignored_chapters} ignored</span>` : ""}
       </div>
+      ${renderBookTags(b.tags, { maxVisible: 0, clickable: false })}
       ${b.description ? `<div class="detail-desc">${escapeHtml(b.description)}</div>` : ""}
       ${epubLine}
       ${errorLine}
@@ -1443,6 +1498,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Book grid delegation
   document.getElementById("bookGrid").onclick = async (e) => {
+    const tagEl = e.target.closest("[data-filter-tag]");
+    if (tagEl) {
+      const tag = tagEl.dataset.filterTag || "";
+      const searchInput = document.getElementById("librarySearchInput");
+      state.librarySearch = state.librarySearch.toLowerCase() === tag.toLowerCase() ? "" : tag;
+      if (searchInput) searchInput.value = state.librarySearch;
+      renderLibrary();
+      return;
+    }
     const readingEl = e.target.closest("[data-toggle-reading]");
     if (readingEl) {
       const id = Number(readingEl.dataset.toggleReading);

@@ -1644,20 +1644,25 @@ def test_stub_preview_never_merged_into_next_book_and_rr_stub_badge():
     from app.book_structure import detect_stub_intro_chapters, resolve_chapter_volumes
     from app.parsers.royalroad import RoyalRoadParser
 
-    # 1. RoyalRoad parser captures the "STUB" status badge in div.fiction-info
+    # 1. RoyalRoad parser captures status badges (STUB, ONGOING, HIATUS, etc.) + genre tags in div.fiction-info
     rr_html = """
     <html><body>
       <div class="fic-header"><h1>Stubbed Epic</h1><h4><a href="/profile/1">Author</a></h4></div>
       <div class="fiction-info">
+        <span class="label label-default label-sm bg-blue-hoki">ORIGINAL</span>
+        <span class="label label-default label-sm bg-blue-hoki">ONGOING</span>
         <span class="label label-default label-sm bg-blue-hoki">STUB</span>
-        <span class="tags"><a class="fiction-tag">Fantasy</a></span>
+        <span class="tags">
+          <a class="fiction-tag">Fantasy</a>
+          <a class="fiction-tag">LitRPG</a>
+          <a class="fiction-tag">Progression</a>
+        </span>
       </div>
       <script>window.chapters = [{"id": 1, "title": "Chapter 1", "url": "/fiction/1/stubbed-epic/chapter/1/ch1"}];</script>
     </body></html>
     """
     meta = RoyalRoadParser().parse_book_page(rr_html, "https://www.royalroad.com/fiction/1/stubbed-epic")
-    assert "Stub" in meta.tags
-    assert "Fantasy" in meta.tags
+    assert meta.tags == ["Ongoing", "Stub", "Fantasy", "LitRPG", "Progression"]
 
     # 2. Stubbed preview (Ch 1-4) -> jump to Ch 180..200 (ending with "End of Book 4") -> "Beginning of Book 5"
     chapters = (

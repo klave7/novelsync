@@ -200,30 +200,46 @@ class RoyalRoadParser(BaseParser):
         return "Unknown"
 
     def _extract_tags(self, soup: BeautifulSoup, jsonld: Optional[Dict[str, Any]]) -> List[str]:
-        seen = set()
+        seen_lower = set()
         tags: List[str] = []
-        for el in soup.select("a.fiction-tag, a[href*='tagsAdd='], div.fiction-info span.tags .label"):
-            t = _collapse_ws(el.get_text())
-            if t and t not in seen:
-                seen.add(t)
-                tags.append(t)
 
-        # RoyalRoad renders the "STUB" status badge in div.fiction-info / .fic-header outside span.tags
+        def _add(raw: str) -> None:
+            val = _collapse_ws(raw)
+            if not val:
+                return
+            key = val.lower()
+            if key not in seen_lower:
+                seen_lower.add(key)
+                tags.append(val)
+
+        # 1. Status / classification badges rendered in div.fiction-info / .fic-header
+        #    (e.g. STUB, ONGOING, COMPLETED, HIATUS, DROPPED, INACTIVE, FAN FICTION)
+        status_map = {
+            "stub": "Stub",
+            "ongoing": "Ongoing",
+            "completed": "Completed",
+            "hiatus": "Hiatus",
+            "dropped": "Dropped",
+            "inactive": "Inactive",
+            "fan fiction": "Fan Fiction",
+        }
         for el in soup.select("div.fiction-info .label, .fic-header .label"):
             t = _collapse_ws(el.get_text())
-            if t.lower() == "stub" and "Stub" not in seen:
-                seen.add("Stub")
-                tags.append("Stub")
+            mapped = status_map.get(t.lower())
+            if mapped:
+                _add(mapped)
 
-        if not tags and jsonld and isinstance(jsonld.get("genre"), list):
+        # 2. Genre & content tags
+        for el in soup.select("a.fiction-tag, a[href*='tagsAdd='], div.fiction-info span.tags .label"):
+            _add(el.get_text())
+
+        # 3. JSON-LD genre fallback if no HTML genre tags were found
+        if jsonld and isinstance(jsonld.get("genre"), list):
             for g in jsonld["genre"]:
                 g_str = str(g)
                 m = re.search(r"genre=([^&]+)", g_str)
                 val = m.group(1).replace("_", " ") if m else g_str
-                val = val.strip()
-                if val and val not in seen:
-                    seen.add(val)
-                    tags.append(val)
+                _add(val)
         return tags
 
     def _extract_description(self, soup: BeautifulSoup, jsonld: Optional[Dict[str, Any]]) -> str:
