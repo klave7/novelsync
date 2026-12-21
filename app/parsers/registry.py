@@ -1,8 +1,10 @@
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
+from app.database import list_custom_parsers
 from app.parsers.ao3 import ArchiveOfOurOwnParser
 from app.parsers.base import BaseParser
+from app.parsers.custom_json import CustomJsonParser
 from app.parsers.generic import SmartGenericParser
 from app.parsers.madara import MadaraParser
 from app.parsers.novelcool import NovelCoolParser
@@ -35,6 +37,19 @@ class ParserRegistry:
         hostname = (parsed.hostname or "").lower()
         if not hostname:
             return None
+
+        # User-imported custom JSON parsers take priority (survive Docker updates
+        # and can even override a built-in site if its markup changes).
+        try:
+            for item in list_custom_parsers():
+                cfg = item.get("config") or {}
+                if cfg:
+                    cp = CustomJsonParser(cfg)
+                    if cp.can_handle(hostname):
+                        return cp
+        except Exception:
+            pass
+
         for parser in self._parsers:
             if parser.can_handle(hostname):
                 return parser

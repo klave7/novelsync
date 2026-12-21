@@ -36,3 +36,7 @@ class TestCleanerRequest(BaseModel):
     sample_text: str
     site_spam_terms: str = ""
     custom_regex_removals: str = ""
+
+
+class CustomParserImportRequest(BaseModel):
+    config_json: str = Field(..., min_length=2)

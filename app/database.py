@@ -98,6 +98,15 @@ def init_db(db_path: Optional[Path] = None) -> None:
 
             CREATE INDEX IF NOT EXISTS idx_sync_logs_created
                 ON sync_logs(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS custom_parsers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                domains TEXT NOT NULL,
+                config_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
 
@@ -221,3 +230,64 @@ def get_logs(limit: int = 100, book_id: Optional[int] = None, db_path: Optional[
                 (limit,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+
+def list_custom_parsers(db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
+    with db_session(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM custom_parsers ORDER BY name COLLATE NOCASE ASC"
+        ).fetchall()
+        results: List[Dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["config"] = json.loads(item["config_json"])
+            except (json.JSONDecodeError, TypeError):
+                item["config"] = {}
+            results.append(item)
+        return results
+
+
+def upsert_custom_parser(
+    name: str,
+    domains: List[str],
+    config: Dict[str, Any],
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    now = utc_now_iso()
+    domains_csv = ", ".join(domains)
+    config_json = json.dumps(config, indent=2)
+    with db_session(db_path) as conn:
+        existing = conn.execute(
+            "SELECT id FROM custom_parsers WHERE lower(name) = lower(?)",
+            (name,),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE custom_parsers
+                SET name = ?, domains = ?, config_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (name, domains_csv, config_json, now, existing["id"]),
+            )
+            pid = existing["id"]
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO custom_parsers (name, domains, config_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (name, domains_csv, config_json, now, now),
+            )
+            pid = cur.lastrowid
+        row = conn.execute("SELECT * FROM custom_parsers WHERE id = ?", (pid,)).fetchone()
+        item = dict(row)
+        item["config"] = config
+        return item
+
+
+def delete_custom_parser(parser_id: int, db_path: Optional[Path] = None) -> bool:
+    with db_session(db_path) as conn:
+        cur = conn.execute("DELETE FROM custom_parsers WHERE id = ?", (parser_id,))
+        return cur.rowcount > 0

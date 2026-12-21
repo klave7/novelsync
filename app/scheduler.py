@@ -15,6 +15,7 @@ class SyncScheduler:
 
     def start(self) -> None:
         if not self._started:
+            self.scheduler = AsyncIOScheduler()
             self.scheduler.start()
             self._started = True
         self.reload_schedule()

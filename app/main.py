@@ -13,18 +13,22 @@ from app.config import BOOK_OVERRIDE_KEYS, STATIC_DIR
 from app.database import (
     add_log,
     db_session,
+    delete_custom_parser,
     get_all_settings,
     get_effective_book_settings,
     get_logs,
     get_setting,
     init_db,
+    list_custom_parsers,
     parse_book_overrides,
     update_settings,
+    upsert_custom_parser,
 )
 from app.models import (
     AddBookRequest,
     BulkChapterIgnoreRequest,
     ChapterIgnoreRequest,
+    CustomParserImportRequest,
     TestCleanerRequest,
     UpdateBookRequest,
     UpdateSettingsRequest,
@@ -375,6 +379,63 @@ def read_logs(
     book_id: Optional[int] = Query(default=None),
 ) -> List[Dict[str, Any]]:
     return get_logs(limit=limit, book_id=book_id)
+
+
+@app.get("/api/custom-parsers")
+def get_custom_parsers() -> List[Dict[str, Any]]:
+    return list_custom_parsers()
+
+
+@app.post("/api/custom-parsers")
+def import_custom_parser(req: CustomParserImportRequest) -> Dict[str, Any]:
+    raw = req.config_json.strip()
+    # Allow users to paste markdown ```json ... ``` blocks directly from Gemini/Claude!
+    if raw.startswith("```"):
+        lines = raw.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        raw = "\n".join(lines).strip()
+
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid JSON: {exc.msg} (line {exc.lineno})")
+
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=400, detail="Parser JSON must be a JSON object ({ ... }).")
+
+    name = str(parsed.get("name") or "").strip()
+    domains = [
+        str(d).strip().lower().lstrip("www.")
+        for d in (parsed.get("domains") or [])
+        if str(d).strip()
+    ]
+    chapter_link_sel = str(parsed.get("chapter_link_selector") or "").strip()
+    content_sel = str(parsed.get("content_selector") or "").strip()
+
+    if not name:
+        raise HTTPException(status_code=400, detail="Missing required field: 'name'")
+    if not domains:
+        raise HTTPException(status_code=400, detail="Missing required field: 'domains' (non-empty list)")
+    if not chapter_link_sel:
+        raise HTTPException(status_code=400, detail="Missing required field: 'chapter_link_selector'")
+    if not content_sel:
+        raise HTTPException(status_code=400, detail="Missing required field: 'content_selector'")
+
+    saved = upsert_custom_parser(name=name, domains=domains, config=parsed)
+    add_log(f"Imported custom site parser '{name}' ({', '.join(domains)}).", level="info")
+    return saved
+
+
+@app.delete("/api/custom-parsers/{parser_id}")
+def remove_custom_parser(parser_id: int) -> Dict[str, Any]:
+    deleted = delete_custom_parser(parser_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Custom parser not found")
+    add_log(f"Deleted custom site parser ID {parser_id}.", level="info")
+    return {"deleted": True, "id": parser_id}
 
 
 @app.post("/api/tools/test-cleaner")

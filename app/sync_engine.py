@@ -496,6 +496,14 @@ async def sync_book(
             "remove_watermarks": _bool_opt(effective, "remove_watermarks", True),
         }
         cleaner_options = _build_cleaner_options(effective)
+        # If a custom JSON parser defines watermark_terms, merge them into site_spam_terms
+        parser_cfg = getattr(parser, "config", None)
+        if isinstance(parser_cfg, dict) and parser_cfg.get("watermark_terms"):
+            extra_terms = ", ".join(str(t) for t in parser_cfg["watermark_terms"] if str(t).strip())
+            existing_terms = cleaner_options.get("site_spam_terms", "")
+            cleaner_options["site_spam_terms"] = (
+                f"{existing_terms}\n{extra_terms}".strip() if existing_terms else extra_terms
+            )
 
         downloaded_now = 0
         failed_chapters = 0

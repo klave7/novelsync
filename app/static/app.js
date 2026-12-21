@@ -558,10 +558,82 @@ function collectBookSettingsPayload() {
   };
 }
 
+const AI_PARSER_PROMPT = `Build a NovelOrbit Custom Site Parser JSON for the novel website below so I can import it directly into NovelOrbit's Settings UI.
+
+Target website URL (or pasted HTML):
+[PASTE NOVEL BOOK PAGE URL AND/OR CHAPTER PAGE URL HERE]
+
+Return ONLY a single valid JSON object matching this exact schema (no extra commentary needed):
+
+{
+  "name": "Site Display Name",
+  "domains": ["example.com"],
+  "description": "Short description of what this parser handles",
+  "title_selector": "CSS selector for the book title on the book/TOC page",
+  "author_selector": "CSS selector for the author name on the book/TOC page",
+  "description_selector": "CSS selector for the book synopsis/description",
+  "tags_selector": "CSS selector for genre/tag elements (matches multiple)",
+  "cover_selector": "CSS selector for the cover <img> or its wrapper",
+  "chapter_link_selector": "REQUIRED: CSS selector matching all chapter <a> links on the TOC page",
+  "chapter_title_selector": "Optional sub-selector inside each chapter <a> for its title (leave empty to use link text)",
+  "reverse_chapters": false,
+  "toc_next_page_selector": "Optional CSS selector for the 'Next Page' <a> link if TOC is paginated",
+  "content_selector": "REQUIRED: CSS selector for the chapter body container on a chapter page",
+  "chapter_page_title_selector": "Optional CSS selector for chapter title on chapter page",
+  "remove_selectors": [".ads", ".chapter-nav", ".comments"],
+  "author_note_selectors": [".author-note", ".author-notes"],
+  "watermark_terms": ["example.com", "examplesite"]
+}
+
+Rules:
+- Required fields: "name", "domains" (lowercase hostnames without https:// or www.), "chapter_link_selector", and "content_selector".
+- Use standard CSS selectors supported by BeautifulSoup / soupsieve (no jQuery-only selectors like :contains()).
+- Set "reverse_chapters": true if the site lists newest chapters first.
+- Put any site-injected watermark strings/domains into "watermark_terms" (NovelOrbit automatically detects obfuscated spellings, homoglyphs, and zero-width characters).
+- If the site is in https://github.com/dteviot/WebToEpub/tree/ExperimentalTabMode/plugin/js/parsers, you can reference its parser selectors.`;
+
 // --- Settings ---
+
+async function loadCustomParsers() {
+  try {
+    const parsers = await api("/api/custom-parsers");
+    const container = document.getElementById("customParsersList");
+    if (!parsers || parsers.length === 0) {
+      container.innerHTML = `<div class="help-text">No custom parsers imported yet. Built-in parsers already cover RoyalRoad, ScribbleHub, NovelCool, AO3, SpaceBattles, NovelFull/NovelBin (40+ mirrors), Madara, Ranobes, LightNovelPub, and a smart fallback.</div>`;
+      return;
+    }
+    container.innerHTML = parsers
+      .map(
+        (p) => `
+          <div class="site-item">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+              <div>
+                <strong>${escapeHtml(p.name)}</strong>
+                <span class="badge badge-ok" style="margin-left:6px;">Custom</span>
+              </div>
+              <div style="display:flex; gap:6px;">
+                <button type="button" class="btn btn-secondary btn-sm" data-edit-parser="${p.id}">Edit JSON</button>
+                <button type="button" class="btn btn-danger btn-sm" data-delete-parser="${p.id}">Delete</button>
+              </div>
+            </div>
+            <div class="help-text">${escapeHtml(p.domains)}</div>
+          </div>
+        `
+      )
+      .join("");
+    container._parsersById = Object.fromEntries(parsers.map((p) => [p.id, p]));
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
 
 async function loadSettings() {
   try {
+    const promptBox = document.getElementById("aiPromptBox");
+    if (promptBox && !promptBox.value) {
+      promptBox.value = AI_PARSER_PROMPT;
+    }
+    loadCustomParsers();
     const data = await api("/api/settings");
     const s = data.settings;
     state.globalSettings = s;
@@ -926,6 +998,81 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Logs refresh
   document.getElementById("refreshLogsBtn").onclick = loadLogs;
+
+  // Custom Site Parser Importer events
+  const customParserError = document.getElementById("customParserError");
+
+  document.getElementById("copyAiPromptBtn").onclick = async () => {
+    const box = document.getElementById("aiPromptBox");
+    const text = box.value || AI_PARSER_PROMPT;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("Prompt & JSON schema copied! Paste it into Gemini or Claude with your novel URL.", "success");
+    } catch {
+      box.select();
+      document.execCommand("copy");
+      showToast("Prompt copied to clipboard!", "success");
+    }
+  };
+
+  document.getElementById("importCustomParserBtn").onclick = async () => {
+    customParserError.textContent = "";
+    const raw = document.getElementById("customParserJsonInput").value.trim();
+    if (!raw) {
+      customParserError.textContent = "Paste a parser JSON object first.";
+      return;
+    }
+    try {
+      const saved = await api("/api/custom-parsers", {
+        method: "POST",
+        body: JSON.stringify({ config_json: raw }),
+      });
+      showToast(`Imported parser "${saved.name}" (${saved.domains})!`, "success");
+      document.getElementById("customParserJsonInput").value = "";
+      loadCustomParsers();
+    } catch (err) {
+      customParserError.textContent = err.message;
+    }
+  };
+
+  document.getElementById("customParserFileInput").onchange = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const text = await file.text();
+    document.getElementById("customParserJsonInput").value = text;
+    e.target.value = "";
+    showToast(`Loaded ${file.name} — click Import Site Parser to save.`, "info");
+  };
+
+  document.getElementById("clearCustomParserBtn").onclick = () => {
+    document.getElementById("customParserJsonInput").value = "";
+    customParserError.textContent = "";
+  };
+
+  document.getElementById("customParsersList").onclick = async (e) => {
+    const container = document.getElementById("customParsersList");
+    const editBtn = e.target.closest("[data-edit-parser]");
+    if (editBtn) {
+      const p = container._parsersById && container._parsersById[Number(editBtn.dataset.editParser)];
+      if (p) {
+        document.getElementById("customParserJsonInput").value = p.config_json || JSON.stringify(p.config, null, 2);
+        customParserError.textContent = "";
+        showToast(`Loaded "${p.name}" into editor — edit and click Import Site Parser to update.`, "info");
+      }
+      return;
+    }
+    const delBtn = e.target.closest("[data-delete-parser]");
+    if (delBtn) {
+      const id = Number(delBtn.dataset.deleteParser);
+      try {
+        await api(`/api/custom-parsers/${id}`, { method: "DELETE" });
+        showToast("Custom parser deleted.", "info");
+        loadCustomParsers();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    }
+  };
 
   // Live Obfuscated Spam Cleaner Tester
   document.getElementById("runCleanerTestBtn").onclick = async () => {

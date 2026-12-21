@@ -459,6 +459,61 @@
           <button type="submit" class="btn btn-primary">Save Settings</button>
         </div>
       </form>
+
+      <!-- CUSTOM SITE PARSER IMPORTER (outside settingsForm so it submits independently) -->
+      <div class="card custom-parsers-card" style="margin-top: 20px;">
+        <div class="section-header" style="margin-bottom: 10px;">
+          <div>
+            <h3 style="margin-bottom: 4px;">Custom Site Parsers (Import JSON)</h3>
+            <p class="help-text" style="margin:0;">
+              Add support for any new novel site (or override a site whose layout changed) directly in the UI.
+              Imported parsers are saved in <code>/data</code> and survive Docker updates.
+            </p>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="copyAiPromptBtn">
+            📋 Copy Prompt for Gemini / Claude
+          </button>
+        </div>
+
+        <div class="custom-parser-grid">
+          <div>
+            <div class="form-group">
+              <label for="customParserJsonInput">Paste Site Parser JSON (or upload a <code>.json</code> file)</label>
+              <textarea
+                id="customParserJsonInput"
+                class="input textarea code-input"
+                rows="10"
+                placeholder='{"name": "Example Novel Site", "domains": ["example.com"], "chapter_link_selector": "ul.chapters a", "content_selector": "div.chapter-content"}'
+              ></textarea>
+            </div>
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm" id="importCustomParserBtn">
+                + Import Site Parser
+              </button>
+              <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
+                Upload .json
+                <input type="file" id="customParserFileInput" accept=".json,application/json" class="hidden" />
+              </label>
+              <button type="button" class="btn btn-ghost btn-sm" id="clearCustomParserBtn">Clear</button>
+            </div>
+            <div id="customParserError" class="form-error" role="alert"></div>
+
+            <div style="margin-top: 18px;">
+              <label style="font-size:0.86rem; font-weight:600; display:block; margin-bottom:8px;">
+                Active Imported Parsers
+              </label>
+              <div id="customParsersList" class="sites-list"></div>
+            </div>
+          </div>
+
+          <div>
+            <label for="aiPromptBox" style="font-size:0.86rem; font-weight:600; display:block; margin-bottom:6px;">
+              AI Prompt &amp; Schema (copy &amp; paste into Gemini or Claude with your novel URL)
+            </label>
+            <textarea id="aiPromptBox" class="input textarea code-input ai-prompt-box" rows="16" readonly></textarea>
+          </div>
+        </div>
+      </div>
     </section>
   </main>
 

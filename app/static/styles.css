@@ -919,3 +919,17 @@ code {
   font-size: 0.88rem;
   color: #cbd5e1;
 }
+
+.custom-parser-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 20px;
+  margin-top: 12px;
+}
+
+.ai-prompt-box {
+  background: #0b0f17;
+  color: #cbd5e1;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}

@@ -505,6 +505,87 @@ def test_multi_site_parser_registry_and_parsing():
     assert Path("app/static/apple-touch-icon.png").is_file()
 
 
+def test_custom_json_parser_import_and_usage(tmp_path: Path, monkeypatch):
+    import app.config as cfg
+    import app.database as db
+    import app.main as main_mod
+    from app.parsers import registry
+
+    db_file = tmp_path / "custom_parser.db"
+    monkeypatch.setattr(cfg, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(cfg, "DB_PATH", db_file)
+    monkeypatch.setattr(db, "DB_PATH", db_file)
+
+    fenced_json = """```json
+    {
+      "name": "GalaxyReads",
+      "domains": ["galaxyreads.example"],
+      "title_selector": "h1.story-name",
+      "author_selector": ".story-writer",
+      "description_selector": ".story-blurb",
+      "chapter_link_selector": "ul.toc-list a",
+      "reverse_chapters": true,
+      "content_selector": "div.story-body",
+      "remove_selectors": [".promo-box"],
+      "author_note_selectors": [".an-block"],
+      "watermark_terms": ["galaxyreads.example"]
+    }
+    ```"""
+
+    with TestClient(main_mod.app) as client:
+        r = client.post("/api/custom-parsers", json={"config_json": fenced_json})
+        assert r.status_code == 200
+        saved = r.json()
+        assert saved["name"] == "GalaxyReads"
+        assert saved["domains"] == "galaxyreads.example"
+
+        # Registry now resolves galaxyreads.example to our imported CustomJsonParser
+        parser = registry.get_parser_for_url("https://www.galaxyreads.example/book/42")
+        assert parser is not None
+        assert parser.site_name == "GalaxyReads"
+
+        meta = parser.parse_book_page(
+            """
+            <html><body>
+              <h1 class="story-name">Orbit Drifter</h1>
+              <span class="story-writer">Captain K</span>
+              <div class="story-blurb">Drifting through the stars.</div>
+              <ul class="toc-list">
+                <li><a href="/book/42/ch2">Chapter 2</a></li>
+                <li><a href="/book/42/ch1">Chapter 1</a></li>
+              </ul>
+            </body></html>
+            """,
+            "https://www.galaxyreads.example/book/42",
+        )
+        assert meta.title == "Orbit Drifter"
+        assert meta.author == "Captain K"
+        assert [c.title for c in meta.chapters] == ["Chapter 1", "Chapter 2"]
+
+        ch = parser.parse_chapter_page(
+            """
+            <html><body>
+              <div class="story-body">
+                <div class="an-block">Author note to strip</div>
+                <p>The thrusters ignited.</p>
+                <div class="promo-box">Join Discord</div>
+              </div>
+            </body></html>
+            """,
+            "https://www.galaxyreads.example/book/42/ch1",
+            fallback_title="Chapter 1",
+            options={"remove_author_notes": True},
+        )
+        assert "The thrusters ignited." in ch.content_html
+        assert "Author note to strip" not in ch.content_html
+        assert "Join Discord" not in ch.content_html
+
+        # Delete custom parser
+        r_del = client.delete(f"/api/custom-parsers/{saved['id']}")
+        assert r_del.status_code == 200
+        assert client.get("/api/custom-parsers").json() == []
+
+
 
 
 def test_fetch_html_uses_flaresolverr_when_configured(monkeypatch):
