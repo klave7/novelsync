@@ -1512,6 +1512,76 @@ def test_split_by_book_separates_untagged_trailing_chapters_from_finished_book(t
         assert 'name="calibre:series_index" content="8"' in zf.read("EPUB/content.opf").decode("utf-8")
 
 
+def test_implicit_book_one_before_book_two_in_titles_and_volumes(tmp_path):
+    from app.book_structure import infer_volumes_from_titles, resolve_chapter_volumes
+    from app.epub_builder import build_epubs
+
+    # Case 1: Chapters 1-52 untagged, then Book 2 tagged in titles ("53 — Book 2, Chapter 1 — ...")
+    titles = [f"Chapter {i} — Fire Resonance" for i in range(1, 52)] + [
+        "Chapter 52 — Epilogue 4 — Akkau",
+        "53 — Book 2, Chapter 1 — Sword and Sorcery, Pt 1",
+        "54 — Book 2, Chapter 2 — Sword and Sorcery, Pt 2",
+        "55 — Book 2, Chapter 3 — Sword and Sorcery, Pt 3",
+    ]
+    inferred = infer_volumes_from_titles(titles)
+    assert inferred[:52] == ["Book 1"] * 52
+    assert inferred[52:] == ["Book 2"] * 3
+
+    book = {
+        "id": 99,
+        "title": "Fire Resonance",
+        "author": "Author",
+        "source_url": "https://www.royalroad.com/fiction/12345/fire-resonance",
+    }
+    chapters = [
+        {"title": t, "chapter_order": idx + 1, "volume_title": "", "content_html": f"<p>{idx + 1}</p>"}
+        for idx, t in enumerate(titles)
+    ]
+    paths = build_epubs(
+        book,
+        chapters,
+        output_dir=str(tmp_path / "epubs"),
+        layout="flat",
+        epub_options={"split_by_book": True},
+        hash_dir=tmp_path / "hashes",
+    )
+    assert [p.name for p in paths] == [
+        "Fire Resonance - Book 1 - Chapters 1 - 52.epub",
+        "Fire Resonance - Book 2 - Chapters 53 - 55.epub",
+    ]
+    with zipfile.ZipFile(paths[0], "r") as zf:
+        assert 'name="calibre:series_index" content="1"' in zf.read("EPUB/content.opf").decode("utf-8")
+    with zipfile.ZipFile(paths[1], "r") as zf:
+        assert 'name="calibre:series_index" content="2"' in zf.read("EPUB/content.opf").decode("utf-8")
+
+    # Case 2: Explicit site volume_title starts at Book 2 with untagged leading chapters
+    explicit_chapters = [
+        {"title": "Chapter 1", "volume_title": ""},
+        {"title": "Chapter 2", "volume_title": ""},
+        {"title": "Chapter 3", "volume_title": "Book 2"},
+        {"title": "Chapter 4", "volume_title": "Book 2"},
+    ]
+    assert resolve_chapter_volumes(explicit_chapters) == ["Book 1", "Book 1", "Book 2", "Book 2"]
+
+    # Case 3: Prologue before Book 1 stays in Book 1
+    prologue_chapters = [
+        {"title": "Prologue", "volume_title": ""},
+        {"title": "Book 1, Chapter 1", "volume_title": ""},
+        {"title": "Book 2, Chapter 1", "volume_title": ""},
+    ]
+    assert resolve_chapter_volumes(prologue_chapters) == ["Book 1", "Book 1", "Book 2"]
+
+    # Case 4: Single stray mention of "Book 2" in a chapter title does NOT falsely split
+    stray_titles = [
+        "Chapter 1 — Beginning",
+        "Chapter 2 — The Library",
+        "Chapter 3 — Finding Book 2 in the Ruins",
+        "Chapter 4 — Escape",
+    ]
+    assert infer_volumes_from_titles(stray_titles) == ["", "", "", ""]
+
+
+
 
 
 

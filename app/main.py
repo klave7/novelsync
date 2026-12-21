@@ -20,6 +20,7 @@ from starlette.background import BackgroundTask
 from app.book_structure import (
     detect_stub_intro_chapters,
     infer_volumes_from_titles,
+    resolve_chapter_volumes,
     summarize_volumes,
 )
 from app.cleaner import clean_chapter_html
@@ -590,7 +591,24 @@ def list_chapters(
 
         query += " ORDER BY chapter_order ASC, id ASC"
         rows = conn.execute(query, params).fetchall()
-        return [dict(r) for r in rows]
+        chapters_out = [dict(r) for r in rows]
+
+        # Resolve effective volume/book labels across the full ordered chapter list
+        # so badges match Split by Book (e.g. implicit Book 1 before Book 2, or Book 8/Ongoing).
+        if chapters_out:
+            all_rows = conn.execute(
+                "SELECT id, title, volume_title FROM chapters WHERE book_id = ? "
+                "ORDER BY chapter_order ASC, id ASC",
+                (book_id,),
+            ).fetchall()
+            all_meta = [dict(r) for r in all_rows]
+            resolved_vols = resolve_chapter_volumes(all_meta)
+            vol_by_id = {m["id"]: vt for m, vt in zip(all_meta, resolved_vols)}
+            for ch in chapters_out:
+                if ch["id"] in vol_by_id:
+                    ch["volume_title"] = vol_by_id[ch["id"]]
+
+        return chapters_out
 
 
 @app.get("/api/books/{book_id}/chapters/{chapter_id}")

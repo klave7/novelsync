@@ -115,25 +115,66 @@ def extract_book_label_from_title(title: str) -> str:
     return ""
 
 
+def _extract_volume_kind_and_number(volume_title: str) -> Tuple[str, Optional[int]]:
+    if not volume_title:
+        return "Book", None
+    m = EXPLICIT_BOOK_RE.search(volume_title)
+    if m:
+        kind_raw = m.group(1).lower().rstrip(".")
+        label_kind = "Volume" if kind_raw.startswith("vol") else "Book"
+        return label_kind, _parse_book_token(m.group(2))
+    return "Book", None
+
+
+BOOK_START_HINT_RE = re.compile(
+    r"(?:\bstart\s+of\s+(?:book|volume|vol\.?)\b|\bprologue\b|\bchapter\s*1\b|\bch\.?\s*1\b)",
+    re.IGNORECASE,
+)
+
+
 def infer_volumes_from_titles(titles: Sequence[str]) -> List[str]:
     """
     Scan chapter titles in reading order to infer book/volume groupings.
     - Carries forward the current book label to subsequent unlabeled chapters.
+    - Recognizes an implicit Book 1 / Volume 1 when unlabeled chapters precede a
+      real Book 2+ / Volume 2+ section (e.g. Ch 1-52 untagged, Ch 53+ tagged "Book 2").
     - Returns a list of volume titles (same length as `titles`), or all '' if fewer
       than 2 distinct books/volumes are found.
     """
     raw_labels = [extract_book_label_from_title(t) for t in titles]
-    distinct = {lbl for lbl in raw_labels if lbl}
-    if len(distinct) < 2:
+    first_idx = next((i for i, lbl in enumerate(raw_labels) if lbl), None)
+    if first_idx is None:
         return ["" for _ in titles]
+
+    first_seen = raw_labels[first_idx]
+    first_kind, first_num = _extract_volume_kind_and_number(first_seen)
+    distinct = {lbl for lbl in raw_labels if lbl}
+
+    implied_first_book = (
+        first_idx > 0
+        and first_num is not None
+        and first_num >= 2
+    )
+
+    if len(distinct) < 2:
+        # Allow single explicit label (e.g. only "Book 2" tagged so far) when unlabeled
+        # chapters precede it AND the label is confirmed as a real book section (not a
+        # one-off stray mention in a single chapter title).
+        confirmed_section = (
+            raw_labels.count(first_seen) >= 2
+            or bool(BOOK_START_HINT_RE.search(titles[first_idx] or ""))
+        )
+        if not (implied_first_book and confirmed_section):
+            return ["" for _ in titles]
+
+    leading_label = f"{first_kind} 1" if implied_first_book else first_seen
 
     filled: List[str] = []
     current = ""
-    first_seen = next((lbl for lbl in raw_labels if lbl), "")
     for lbl in raw_labels:
         if lbl:
             current = lbl
-        filled.append(current or first_seen)
+        filled.append(current or leading_label)
     return filled
 
 
@@ -175,7 +216,14 @@ def resolve_chapter_volumes(chapters: Sequence[Dict[str, Any]]) -> List[str]:
     resolved: List[str] = []
     seen_explicit = False
     trailing_inferred = ""
-    first_explicit = next((v for v in raw_vols if v), "")
+    first_explicit_idx = next((i for i, v in enumerate(raw_vols) if v), 0)
+    first_explicit = raw_vols[first_explicit_idx]
+    first_kind, first_num = _extract_volume_kind_and_number(first_explicit)
+    leading_fallback = (
+        f"{first_kind} 1"
+        if first_explicit_idx > 0 and first_num is not None and first_num >= 2
+        else first_explicit
+    )
 
     for ch, rv in zip(chapters, raw_vols):
         if rv:
@@ -183,9 +231,11 @@ def resolve_chapter_volumes(chapters: Sequence[Dict[str, Any]]) -> List[str]:
             trailing_inferred = ""
             resolved.append(rv)
         elif not seen_explicit:
-            # Leading unlabeled chapter before the first tagged book (e.g. Prologue)
+            # Leading unlabeled chapters before the first tagged book:
+            # if the first tagged book is Book 2+, treat leading chapters as Book 1;
+            # otherwise (e.g. Prologue before Book 1) keep them in Book 1.
             title_lbl = extract_book_label_from_title(ch.get("title") or "")
-            resolved.append(title_lbl or first_explicit)
+            resolved.append(title_lbl or leading_fallback)
         else:
             # Unassigned chapter AFTER a tagged book — do NOT merge into the previous book!
             title_lbl = extract_book_label_from_title(ch.get("title") or "")
