@@ -55,6 +55,53 @@ function formatDate(iso) {
   });
 }
 
+function formatPublishedDate(iso) {
+  if (!iso) return { label: "—", title: "" };
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return { label: iso, title: iso };
+  }
+  const label = d.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+  const title = d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return { label, title };
+}
+
+function formatLastUpdateAgo(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return { label: `Last update: ${iso}`, title: iso };
+  }
+  const diffMs = Date.now() - d.getTime();
+  const days = Math.max(0, Math.floor(diffMs / 86400000));
+  let label;
+  if (days === 0) {
+    label = "Last update today";
+  } else if (days === 1) {
+    label = "Last update 1 day ago";
+  } else {
+    label = `Last update ${days} days ago`;
+  }
+  const title = `Latest chapter published ${d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  })}`;
+  return { label, title };
+}
+
 function formatNumber(n) {
   return Number(n || 0).toLocaleString();
 }
@@ -246,6 +293,7 @@ function renderLibrary() {
       }
 
       const isSyncing = book.status === "syncing" || Boolean(book.progress);
+      const lastUpdate = formatLastUpdateAgo(book.last_chapter_published_at);
 
       return `
         <article class="book-card">
@@ -266,7 +314,7 @@ function renderLibrary() {
                 ${book.ignored_chapters > 0 ? ` · ${book.ignored_chapters} ignored` : ""}
               </div>
               <div class="book-meta-line">
-                Last checked: ${formatDate(book.last_checked_at)}
+                ${lastUpdate ? `<span title="${escapeHtml(lastUpdate.title)}">${escapeHtml(lastUpdate.label)}</span> · ` : ""}Last checked: ${formatDate(book.last_checked_at)}
               </div>
             </div>
           </div>
@@ -411,6 +459,8 @@ function renderBookDetail() {
     ? `<div class="help-text">EPUB path: <code>${escapeHtml(b.epub_path)}</code></div>`
     : `<div class="help-text">EPUB not built yet.</div>`;
 
+  const lastUpdate = formatLastUpdateAgo(b.last_chapter_published_at);
+
   document.getElementById("bookDetailHeader").innerHTML = `
     ${coverHtml}
     <div class="detail-info">
@@ -422,6 +472,7 @@ function renderBookDetail() {
       <div class="badge-row">
         <span class="badge badge-ok">${formatNumber(b.included_chapters)} in EPUB</span>
         <span class="badge badge-muted">${formatNumber(b.total_words)} words</span>
+        ${lastUpdate ? `<span class="badge badge-muted" title="${escapeHtml(lastUpdate.title)}">${escapeHtml(lastUpdate.label)}</span>` : ""}
         ${b.completed ? `<span class="badge badge-ok">Completed</span>` : ""}
         ${b.sync_time && !b.completed ? `<span class="badge badge-site">⏰ Daily @ ${escapeHtml(b.sync_time)}</span>` : ""}
         ${b.next_sync_at ? `<span class="badge badge-muted">Next sync: ${formatDate(b.next_sync_at)}</span>` : ""}
@@ -561,7 +612,7 @@ function renderBookDetail() {
 function renderChaptersTable() {
   const tbody = document.getElementById("chapterTableBody");
   if (state.chapters.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:28px; color:var(--text-muted);">No chapters match this filter.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:28px; color:var(--text-muted);">No chapters match this filter.</td></tr>`;
     updateBulkBar();
     return;
   }
@@ -608,11 +659,14 @@ function renderChaptersTable() {
         ? `<button class="btn btn-ghost btn-sm" data-refetch-chapter="${ch.id}" title="Re-download this chapter from source">↻</button>`
         : "";
 
+      const pub = formatPublishedDate(ch.published_at);
+
       return `
         <tr class="${rowClass}">
           <td><input type="checkbox" class="ch-checkbox" data-ch-id="${ch.id}" ${checked} /></td>
           <td class="col-num">${ch.chapter_order}</td>
           <td>${volTag}${escapeHtml(ch.title)}</td>
+          <td class="col-published" title="${escapeHtml(pub.title)}">${escapeHtml(pub.label)}</td>
           <td><div class="badge-row" style="margin:0;">${badges.join("")}</div></td>
           <td class="col-words">${ch.downloaded ? formatNumber(ch.word_count) : "—"}</td>
           <td class="col-actions">${previewBtn} ${refetchBtn} ${toggleBtn}</td>

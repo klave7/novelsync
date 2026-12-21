@@ -123,13 +123,33 @@ def _enrich_book(conn, row) -> Dict[str, Any]:
     )
     ch_meta_rows = conn.execute(
         """
-        SELECT id, title, volume_title, chapter_order, downloaded, ignored, removed_upstream
+        SELECT id, title, volume_title, chapter_order, downloaded, ignored, removed_upstream, published_at
         FROM chapters WHERE book_id = ?
         ORDER BY chapter_order ASC, id ASC
         """,
         (book["id"],),
     ).fetchall()
     ch_meta = [dict(r) for r in ch_meta_rows]
+
+    # Determine the latest chapter publication timestamp
+    latest_pub_raw = ""
+    latest_pub_dt: Optional[datetime] = None
+    for c in ch_meta:
+        raw_pub = (c.get("published_at") or "").strip()
+        if not raw_pub:
+            continue
+        try:
+            norm_pub = re.sub(r"\.(\d{6})\d+", r".\1", raw_pub.replace("Z", "+00:00"))
+            parsed_dt = datetime.fromisoformat(norm_pub)
+            if parsed_dt.tzinfo is None:
+                parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+            if latest_pub_dt is None or parsed_dt > latest_pub_dt:
+                latest_pub_dt = parsed_dt
+                latest_pub_raw = raw_pub
+        except ValueError:
+            if latest_pub_dt is None:
+                latest_pub_raw = raw_pub
+    book["last_chapter_published_at"] = latest_pub_raw
     if ch_meta and not any((c.get("volume_title") or "").strip() for c in ch_meta):
         inferred = infer_volumes_from_titles([c.get("title") or "" for c in ch_meta])
         for c, vt in zip(ch_meta, inferred):

@@ -643,6 +643,7 @@ code {
 
 .col-check { width: 38px; }
 .col-num { width: 52px; color: var(--text-muted); }
+.col-published { width: 120px; color: var(--text-muted); white-space: nowrap; font-size: 0.84rem; }
 .col-status { width: 200px; }
 .col-words { width: 95px; color: var(--text-muted); }
 .col-actions { width: 170px; text-align: right !important; white-space: nowrap; }
