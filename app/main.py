@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
+import hashlib
 import io
 import json
 import re
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
 from PIL import Image
@@ -966,6 +967,23 @@ if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+def _static_asset_version() -> str:
+    h = hashlib.sha256()
+    for name in ("app.js", "styles.css"):
+        p = STATIC_DIR / name
+        if p.is_file():
+            h.update(p.read_bytes())
+    return h.hexdigest()[:12]
+
+
+_ASSET_VERSION = _static_asset_version()
+
+
 @app.get("/")
 def serve_index():
-    return FileResponse(str(STATIC_DIR / "index.html"))
+    index_path = STATIC_DIR / "index.html"
+    html = index_path.read_text(encoding="utf-8")
+    ver = _static_asset_version()
+    html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={ver}"')
+    html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={ver}"')
+    return HTMLResponse(content=html, headers={"Cache-Control": "no-cache, must-revalidate"})

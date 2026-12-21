@@ -301,6 +301,9 @@ function renderLibrary() {
 
 async function openBookDetail(bookId, initialTab = "chapters") {
   state.activeBookId = bookId;
+  state.activeBook = null;
+  state.chapters = [];
+  state.allBookChapters = [];
   state.detailTab = initialTab;
   state.chapterFilter = "all";
   state.chapterSearch = "";
@@ -312,7 +315,7 @@ async function openBookDetail(bookId, initialTab = "chapters") {
   switchDetailTab(initialTab);
 
   switchView("detail");
-  await refreshBookDetail();
+  await refreshBookDetail({ populateSettings: true });
 }
 
 function switchDetailTab(tabName) {
@@ -328,11 +331,20 @@ function switchDetailTab(tabName) {
     .classList.toggle("hidden", tabName !== "book-settings");
   if (tabName === "book-settings" && state.activeBook) {
     populateBookSettingsForm(state.activeBook);
+    if (state.allBookChapters.length === 0 && state.activeBookId) {
+      api(`/api/books/${state.activeBookId}/chapters?filter_by=all`)
+        .then((list) => {
+          state.allBookChapters = list || [];
+          populateChapterRangeSelects(state.activeBook);
+        })
+        .catch(() => {});
+    }
   }
 }
 
-async function refreshBookDetail() {
+async function refreshBookDetail(opts = {}) {
   if (!state.activeBookId) return;
+  const { isPoll = false, populateSettings = false } = opts;
   try {
     const params = new URLSearchParams({
       filter_by: state.chapterFilter,
@@ -347,13 +359,24 @@ async function refreshBookDetail() {
       fetches.push(api(`/api/books/${state.activeBookId}/chapters?filter_by=all`));
     }
     const [book, chapters, fullChapters] = await Promise.all(fetches);
+    const prevChapterCount = state.allBookChapters.length;
     state.activeBook = book;
     state.chapters = chapters;
     state.allBookChapters = needFullList ? (fullChapters || []) : chapters;
     renderBookDetail();
     renderChaptersTable();
     if (state.detailTab === "book-settings") {
-      populateBookSettingsForm(book);
+      if (!isPoll || populateSettings) {
+        populateBookSettingsForm(book);
+      } else if (state.allBookChapters.length !== prevChapterCount) {
+        // Update chapter dropdown options during background sync without clobbering user focus/selections
+        const activeEl = document.activeElement;
+        const startSel = document.getElementById("bs_chapter_range_start");
+        const endSel = document.getElementById("bs_chapter_range_end");
+        if (activeEl !== startSel && activeEl !== endSel) {
+          populateChapterRangeSelects(book, startSel.value, endSel.value);
+        }
+      }
     }
     ensurePolling(book.status === "syncing" || Boolean(book.progress));
   } catch (err) {
@@ -669,29 +692,19 @@ async function loadLogs() {
   }
 }
 
-function populateBookSettingsForm(book) {
-  const ov = book.book_settings || {};
-  const eff = book.effective_settings || {};
-
-  document.getElementById("bs_title").value = book.title || "";
-  document.getElementById("bs_author").value = book.author || "";
-  document.getElementById("bs_tags").value = book.tags || "";
-  document.getElementById("bs_description").value = book.description || "";
-  document.getElementById("bs_cover_url").value = book.cover_url || "";
-  document.getElementById("bs_metadata_locked").checked = Boolean(book.metadata_locked);
-  document.getElementById("bs_sync_time").value = book.sync_time || "";
-  document.getElementById("bs_completed").checked = Boolean(book.completed);
-  document.getElementById("bs_custom_filename").value = ov.custom_filename || "";
-  document.getElementById("bs_output_layout").value = ov.output_layout || "";
-  document.getElementById("bs_epub_language").value = ov.epub_language || "";
-  document.getElementById("bs_request_delay_ms").value = ov.request_delay_ms || "";
-
-  // Populate Start / Finish chapter dropdowns with the full chapter list
-  const chapterList = state.allBookChapters && state.allBookChapters.length > 0
-    ? state.allBookChapters
-    : state.chapters || [];
+function populateChapterRangeSelects(book, preserveStartVal = null, preserveEndVal = null) {
+  const ov = (book && book.book_settings) || {};
+  const chapterList =
+    state.allBookChapters && state.allBookChapters.length > 0
+      ? state.allBookChapters
+      : state.chapters || [];
   const startSel = document.getElementById("bs_chapter_range_start");
   const endSel = document.getElementById("bs_chapter_range_end");
+  if (!startSel || !endSel) return;
+
+  const startVal = preserveStartVal !== null ? preserveStartVal : (ov.chapter_range_start || "");
+  const endVal = preserveEndVal !== null ? preserveEndVal : (ov.chapter_range_end || "");
+
   const buildChapterOptions = (defaultLabel, selectedVal) => {
     const opts = [`<option value="">${escapeHtml(defaultLabel)}</option>`];
     let matchedSelected = !selectedVal;
@@ -710,10 +723,57 @@ function populateBookSettingsForm(book) {
     }
     return opts.join("");
   };
-  startSel.innerHTML = buildChapterOptions("First chapter (all)", ov.chapter_range_start || "");
-  endSel.innerHTML = buildChapterOptions("Latest chapter", ov.chapter_range_end || "");
-  startSel.value = ov.chapter_range_start || "";
-  endSel.value = ov.chapter_range_end || "";
+
+  startSel.innerHTML = buildChapterOptions("First chapter (all)", startVal);
+  endSel.innerHTML = buildChapterOptions("Latest chapter", endVal);
+  startSel.value = startVal;
+  endSel.value = endVal;
+  updateChapterRangeSummary();
+}
+
+function updateChapterRangeSummary() {
+  const summaryEl = document.getElementById("bs_chapter_range_summary");
+  if (!summaryEl) return;
+  const chapterList =
+    state.allBookChapters && state.allBookChapters.length > 0
+      ? state.allBookChapters
+      : state.chapters || [];
+  const total = chapterList.length;
+  if (total === 0) {
+    summaryEl.textContent = "Skip early volumes you already bought on Kindle or limit which chapters are downloaded & included in EPUBs.";
+    return;
+  }
+  const startVal = document.getElementById("bs_chapter_range_start").value;
+  const endVal = document.getElementById("bs_chapter_range_end").value;
+  const startNum = startVal ? Number(startVal) : null;
+  const endNum = endVal ? Number(endVal) : null;
+  const inRange = chapterList.filter((ch) => {
+    if (startNum !== null && ch.chapter_order < startNum) return false;
+    if (endNum !== null && ch.chapter_order > endNum) return false;
+    return true;
+  }).length;
+  summaryEl.textContent = `${inRange} of ${total} chapters in selected range. Skip early volumes you already bought on Kindle or limit which chapters are downloaded & included in EPUBs.`;
+}
+
+function populateBookSettingsForm(book) {
+  const ov = book.book_settings || {};
+  const eff = book.effective_settings || {};
+
+  document.getElementById("bs_title").value = book.title || "";
+  document.getElementById("bs_author").value = book.author || "";
+  document.getElementById("bs_tags").value = book.tags || "";
+  document.getElementById("bs_description").value = book.description || "";
+  document.getElementById("bs_cover_url").value = book.cover_url || "";
+  document.getElementById("bs_metadata_locked").checked = Boolean(book.metadata_locked);
+  document.getElementById("bs_sync_time").value = book.sync_time || "";
+  document.getElementById("bs_completed").checked = Boolean(book.completed);
+  document.getElementById("bs_custom_filename").value = ov.custom_filename || "";
+  document.getElementById("bs_output_layout").value = ov.output_layout || "";
+  document.getElementById("bs_epub_language").value = ov.epub_language || "";
+  document.getElementById("bs_request_delay_ms").value = ov.request_delay_ms || "";
+
+  // Populate Start / Finish chapter dropdowns with the full chapter list
+  populateChapterRangeSelects(book);
 
   document.getElementById("bs_split_every_n_chapters").value = ov.split_every_n_chapters || "";
   document.getElementById("bs_custom_css").value = ov.custom_css || "";
@@ -947,7 +1007,7 @@ function ensurePolling(isActive) {
   if (isActive && !state.pollTimer) {
     state.pollTimer = setInterval(() => {
       if (state.view === "library") loadLibrary();
-      else if (state.view === "detail" && state.activeBookId) refreshBookDetail();
+      else if (state.view === "detail" && state.activeBookId) refreshBookDetail({ isPoll: true });
     }, 2000);
   } else if (!isActive && state.pollTimer) {
     clearInterval(state.pollTimer);
@@ -1148,6 +1208,9 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("clearBookSyncTimeBtn").onclick = () => {
     document.getElementById("bs_sync_time").value = "";
   };
+
+  document.getElementById("bs_chapter_range_start").onchange = updateChapterRangeSummary;
+  document.getElementById("bs_chapter_range_end").onchange = updateChapterRangeSummary;
 
   document.getElementById("bs_cover_file").onchange = async (e) => {
     const file = e.target.files && e.target.files[0];
