@@ -26,7 +26,10 @@
       </nav>
 
       <div class="topbar-actions">
-        <button class="btn btn-secondary" id="syncAllBtn" title="Check all books for new chapters">
+        <button class="btn btn-danger hidden" id="cancelAllBtn" title="Cancel all active syncs">
+          ✕ Cancel Syncs
+        </button>
+        <button class="btn btn-secondary" id="syncAllBtn" title="Check all active books for new chapters">
           ↻ Sync All
         </button>
         <button class="btn btn-primary" id="openAddBookBtn">
@@ -61,6 +64,26 @@
         </div>
       </div>
 
+      <div class="library-toolbar" id="libraryToolbar">
+        <input type="search" id="librarySearchInput" class="input input-sm" style="flex:1; min-width:200px;" placeholder="Search books by title, author, or tag..." />
+        <select id="libraryFilterSelect" class="input input-sm" style="width:auto; min-width:165px;">
+          <option value="all">Filter: All Books</option>
+          <option value="active">Active Monitoring</option>
+          <option value="paused">Paused</option>
+          <option value="completed">Completed</option>
+          <option value="error">Errors</option>
+          <option value="stubbed">Has Stub-Protected</option>
+          <option value="custom_schedule">Custom Sync Time</option>
+        </select>
+        <select id="librarySortSelect" class="input input-sm" style="width:auto; min-width:170px;">
+          <option value="title">Sort: Title (A–Z)</option>
+          <option value="updated">Sort: Recently Updated</option>
+          <option value="chapters">Sort: Most Chapters</option>
+          <option value="checked">Sort: Last Checked</option>
+          <option value="added">Sort: Newest Added</option>
+        </select>
+      </div>
+
       <div id="bookGrid" class="book-grid"></div>
 
       <div id="emptyLibrary" class="empty-state hidden">
@@ -85,7 +108,10 @@
       <div id="detailProgressBanner" class="progress-banner hidden">
         <div class="progress-banner-top">
           <span id="detailProgressText">Syncing...</span>
-          <span id="detailProgressCount"></span>
+          <div style="display:flex; align-items:center; gap:10px;">
+            <span id="detailProgressCount"></span>
+            <button type="button" class="btn btn-danger btn-sm" id="detailCancelSyncBtn">✕ Cancel</button>
+          </div>
         </div>
         <div class="progress-track">
           <div id="detailProgressFill" class="progress-fill" style="width: 0%"></div>
@@ -116,12 +142,16 @@
             <button class="btn btn-secondary btn-sm" id="selectNonStoryBtn" title="Select chapters with titles like Announcement, Hiatus, Patreon, Stub, A/N">
               Select Non-Story
             </button>
+            <button class="btn btn-secondary btn-sm" id="applyAutoIgnoreBtn" title="Automatically ignore existing chapters matching your auto-ignore regex rules">
+              Apply Auto-Ignore
+            </button>
           </div>
         </div>
 
         <div id="bulkBar" class="bulk-bar hidden">
           <span id="bulkSelectedCount">0 selected</span>
           <div class="bulk-actions">
+            <button class="btn btn-secondary btn-sm" id="bulkRefetchBtn">↻ Re-fetch Selected</button>
             <button class="btn btn-warning btn-sm" id="bulkIgnoreBtn">Ignore Selected</button>
             <button class="btn btn-secondary btn-sm" id="bulkRestoreBtn">Restore Selected</button>
             <button class="btn btn-ghost btn-sm" id="bulkClearBtn">Clear</button>
@@ -167,6 +197,20 @@
               <textarea id="bs_description" class="input textarea" rows="3"></textarea>
             </div>
             <div class="form-group">
+              <label for="bs_cover_url">Cover Image URL (or upload a custom cover)</label>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <input type="url" id="bs_cover_url" class="input" placeholder="https://..." />
+                <label class="btn btn-secondary btn-sm" style="cursor:pointer; white-space:nowrap;">
+                  Upload Cover
+                  <input type="file" id="bs_cover_file" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                </label>
+              </div>
+            </div>
+            <div class="form-check">
+              <input type="checkbox" id="bs_metadata_locked" />
+              <label for="bs_metadata_locked">Lock metadata &amp; cover (prevent daily syncs from overwriting manual edits)</label>
+            </div>
+            <div class="form-group">
               <label for="bs_custom_filename">Custom EPUB Filename (optional)</label>
               <input type="text" id="bs_custom_filename" class="input" placeholder="Leave blank to use Book Title" />
             </div>
@@ -184,6 +228,37 @@
                 <label for="bs_epub_language">EPUB Language</label>
                 <input type="text" id="bs_epub_language" class="input" placeholder="Inherit Global (e.g. en)" />
               </div>
+            </div>
+          </div>
+
+          <div class="card settings-card">
+            <h3>Sync Schedule, Chapter Range &amp; Splitting</h3>
+            <div class="form-group">
+              <label for="bs_sync_time">Custom Daily Sync Time (24-hour HH:MM, optional)</label>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <input type="time" id="bs_sync_time" class="input" />
+                <button type="button" class="btn btn-ghost btn-sm" id="clearBookSyncTimeBtn">Use Global</button>
+              </div>
+              <small class="help-text">Leave blank to sync at the global daily sync time. Set a custom time to sync this book on its own daily schedule.</small>
+            </div>
+            <div class="form-check">
+              <input type="checkbox" id="bs_completed" />
+              <label for="bs_completed">Mark book as Completed (skips automatic daily syncs)</label>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="bs_chapter_range_start">Start at Chapter # (optional)</label>
+                <input type="number" id="bs_chapter_range_start" class="input" min="1" step="1" placeholder="1 (all)" />
+              </div>
+              <div class="form-group">
+                <label for="bs_chapter_range_end">End at Chapter # (optional)</label>
+                <input type="number" id="bs_chapter_range_end" class="input" min="1" step="1" placeholder="Latest" />
+              </div>
+            </div>
+            <small class="help-text" style="margin-top:-10px; margin-bottom:14px;">Skip early volumes you already bought on Kindle or limit which chapters are downloaded &amp; included in EPUBs.</small>
+            <div class="form-group">
+              <label for="bs_split_every_n_chapters">Split EPUB Every N Chapters (0 = single EPUB)</label>
+              <input type="number" id="bs_split_every_n_chapters" class="input" min="0" step="10" placeholder="0 (single EPUB, e.g. 200 for Vol 01, Vol 02...)" />
             </div>
           </div>
 
@@ -295,6 +370,18 @@
             <div class="form-group">
               <label for="bs_custom_regex_removals">Custom Regex Removals (one per line)</label>
               <textarea id="bs_custom_regex_removals" class="input textarea code-input" rows="3" placeholder="e.g. ^Translator:.*$"></textarea>
+            </div>
+            <div class="form-group">
+              <label for="bs_auto_ignore_enabled">Auto-Ignore Non-Story Chapters</label>
+              <select id="bs_auto_ignore_enabled" class="input" data-tri-key="auto_ignore_enabled">
+                <option value="">Inherit Global</option>
+                <option value="true">On</option>
+                <option value="false">Off</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="bs_auto_ignore_patterns">Auto-Ignore Title Patterns Override (regex, one per line)</label>
+              <textarea id="bs_auto_ignore_patterns" class="input textarea code-input" rows="3" placeholder="Leave blank to inherit global auto-ignore patterns"></textarea>
             </div>
           </div>
 
@@ -474,10 +561,102 @@
           </div>
         </div>
 
+        <div class="card settings-card">
+          <h3>Auto-Ignore Non-Story Chapters</h3>
+          <div class="form-check">
+            <input type="checkbox" id="set_auto_ignore_enabled" name="auto_ignore_enabled" />
+            <label for="set_auto_ignore_enabled">Automatically ignore newly discovered chapters matching these title rules</label>
+          </div>
+          <div class="form-group">
+            <label for="set_auto_ignore_patterns">Title Match Patterns (regex or keywords, one per line)</label>
+            <textarea id="set_auto_ignore_patterns" name="auto_ignore_patterns" class="input textarea code-input" rows="6"></textarea>
+            <small class="help-text">Matched case-insensitively against chapter titles during sync (or on demand via "Apply Auto-Ignore" on a book page).</small>
+          </div>
+        </div>
+
+        <div class="card settings-card">
+          <h3>Webhook Notifications</h3>
+          <div class="form-check">
+            <input type="checkbox" id="set_notify_enabled" name="notify_enabled" />
+            <label for="set_notify_enabled">Enable notifications</label>
+          </div>
+          <div class="form-group">
+            <label for="set_notify_type">Provider</label>
+            <select id="set_notify_type" name="notify_type" class="input">
+              <option value="discord">Discord Webhook</option>
+              <option value="ntfy">ntfy (Topic URL)</option>
+              <option value="gotify">Gotify</option>
+              <option value="pushover">Pushover</option>
+              <option value="generic">Generic JSON Webhook</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="set_notify_url">Webhook / Server URL</label>
+            <input type="text" id="set_notify_url" name="notify_url" class="input" placeholder="https://discord.com/api/webhooks/... or https://ntfy.sh/topic" />
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="set_notify_token">Token / Bearer Auth (optional)</label>
+              <input type="password" id="set_notify_token" name="notify_token" class="input" placeholder="Gotify/Pushover/ntfy token" />
+            </div>
+            <div class="form-group">
+              <label for="set_notify_user_key">Pushover User Key (Pushover only)</label>
+              <input type="text" id="set_notify_user_key" name="notify_user_key" class="input" placeholder="Pushover user key" />
+            </div>
+          </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_notify_on_new_chapters" name="notify_on_new_chapters" />
+            <label for="set_notify_on_new_chapters">Notify when new chapters are downloaded</label>
+          </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_notify_on_stubbed" name="notify_on_stubbed" />
+            <label for="set_notify_on_stubbed">Notify when chapters are stubbed / removed upstream (Amazon KU alert)</label>
+          </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_notify_on_error" name="notify_on_error" />
+            <label for="set_notify_on_error">Notify when a sync fails after retries</label>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="testNotifyBtn">Send Test Notification</button>
+        </div>
+
         <div class="settings-footer">
           <button type="submit" class="btn btn-primary">Save Settings</button>
         </div>
       </form>
+
+      <!-- BACKUP & MIGRATION -->
+      <div class="card" style="margin-top: 20px;">
+        <div class="section-header" style="margin-bottom: 10px;">
+          <div>
+            <h3 style="margin-bottom: 4px;">Backup &amp; Migration</h3>
+            <p class="help-text" style="margin:0;">
+              Export your monitored books, per-book settings, ignored chapter lists, and custom parsers — or download a full SQLite snapshot for ZimaOS migrations.
+            </p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <a class="btn btn-secondary btn-sm" href="/api/backup/export">↓ Export Library JSON</a>
+            <a class="btn btn-secondary btn-sm" href="/api/backup/database">↓ Download SQLite DB</a>
+          </div>
+        </div>
+        <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-top:12px;">
+          <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+            ↑ Import Library JSON
+            <input type="file" id="importBackupFileInput" accept=".json,application/json" class="hidden" />
+          </label>
+          <label class="form-check" style="margin:0;">
+            <input type="checkbox" id="importBackupBooks" checked />
+            <span>Books</span>
+          </label>
+          <label class="form-check" style="margin:0;">
+            <input type="checkbox" id="importBackupParsers" checked />
+            <span>Custom Parsers</span>
+          </label>
+          <label class="form-check" style="margin:0;">
+            <input type="checkbox" id="importBackupSettings" />
+            <span>Global Settings</span>
+          </label>
+        </div>
+      </div>
 
       <!-- CUSTOM SITE PARSER IMPORTER (outside settingsForm so it submits independently) -->
       <div class="card custom-parsers-card" style="margin-top: 20px;">
@@ -587,7 +766,13 @@
           <h3 id="previewModalTitle">Chapter Preview</h3>
           <div id="previewModalMeta" class="help-text"></div>
         </div>
-        <button class="icon-btn" data-close-modal="previewModal" aria-label="Close">✕</button>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <div class="filter-pills">
+            <button type="button" class="pill active" id="previewModeCleaned">Cleaned</button>
+            <button type="button" class="pill" id="previewModeRaw">Raw HTML</button>
+          </div>
+          <button class="icon-btn" data-close-modal="previewModal" aria-label="Close">✕</button>
+        </div>
       </div>
       <div id="previewModalBody" class="preview-body"></div>
       <div class="modal-footer">

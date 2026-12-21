@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -15,6 +15,9 @@ class UpdateBookRequest(BaseModel):
     tags: Optional[str] = None
     cover_url: Optional[str] = None
     auto_sync: Optional[bool] = None
+    sync_time: Optional[str] = None
+    completed: Optional[bool] = None
+    metadata_locked: Optional[bool] = None
     # Keys mapped to None remove the per-book override (revert to inheriting global setting)
     book_settings: Optional[Dict[str, Optional[str]]] = None
 
@@ -26,6 +29,17 @@ class ChapterIgnoreRequest(BaseModel):
 class BulkChapterIgnoreRequest(BaseModel):
     chapter_ids: List[int]
     ignored: bool
+
+
+class RefetchChaptersRequest(BaseModel):
+    chapter_ids: List[int]
+
+
+class BackupImportRequest(BaseModel):
+    payload: Dict[str, Any]
+    import_settings: bool = False
+    import_parsers: bool = True
+    import_books: bool = True
 
 
 class UpdateSettingsRequest(BaseModel):

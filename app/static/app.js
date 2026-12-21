@@ -2,12 +2,17 @@ const state = {
   view: "library",
   detailTab: "chapters",
   books: [],
+  librarySearch: "",
+  libraryFilter: "all",
+  librarySort: "title",
   activeBookId: null,
   activeBook: null,
   chapters: [],
   chapterFilter: "all",
   chapterSearch: "",
   selectedChapters: new Set(),
+  previewChapter: null,
+  previewMode: "cleaned",
   globalSettings: {},
   nextSyncAt: null,
   pollTimer: null,
@@ -118,10 +123,17 @@ async function loadLibrary() {
 function renderLibrary() {
   const grid = document.getElementById("bookGrid");
   const empty = document.getElementById("emptyLibrary");
+  const toolbar = document.getElementById("libraryToolbar");
 
   const totalBooks = state.books.length;
   const totalIncluded = state.books.reduce((s, b) => s + (b.included_chapters || 0), 0);
   const totalArchived = state.books.reduce((s, b) => s + (b.archived_chapters || 0), 0);
+  const anySyncing = state.books.some((b) => b.status === "syncing" || b.progress);
+
+  const cancelAllBtn = document.getElementById("cancelAllBtn");
+  if (cancelAllBtn) {
+    cancelAllBtn.classList.toggle("hidden", !anySyncing);
+  }
 
   document.getElementById("statBooks").textContent = formatNumber(totalBooks);
   document.getElementById("statChapters").textContent = formatNumber(totalIncluded);
@@ -133,11 +145,53 @@ function renderLibrary() {
   if (totalBooks === 0) {
     grid.innerHTML = "";
     empty.classList.remove("hidden");
+    if (toolbar) toolbar.classList.add("hidden");
     return;
   }
 
   empty.classList.add("hidden");
-  grid.innerHTML = state.books
+  if (toolbar) toolbar.classList.remove("hidden");
+
+  // Filter & sort books
+  const q = (state.librarySearch || "").trim().toLowerCase();
+  const filt = state.libraryFilter || "all";
+  let visible = state.books.filter((b) => {
+    if (q) {
+      const hay = `${b.title || ""} ${b.author || ""} ${b.tags || ""} ${b.site_name || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (filt === "active") return b.auto_sync && !b.completed;
+    if (filt === "paused") return !b.auto_sync && !b.completed;
+    if (filt === "completed") return Boolean(b.completed);
+    if (filt === "error") return b.status === "error";
+    if (filt === "stubbed") return (b.archived_chapters || 0) > 0;
+    if (filt === "custom_schedule") return Boolean((b.sync_time || "").trim());
+    return true;
+  });
+
+  const sortBy = state.librarySort || "title";
+  visible = [...visible].sort((a, b) => {
+    if (sortBy === "updated") {
+      return String(b.last_updated_at || "").localeCompare(String(a.last_updated_at || ""));
+    }
+    if (sortBy === "chapters") {
+      return (b.included_chapters || 0) - (a.included_chapters || 0);
+    }
+    if (sortBy === "checked") {
+      return String(b.last_checked_at || "").localeCompare(String(a.last_checked_at || ""));
+    }
+    if (sortBy === "added") {
+      return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+    }
+    return String(a.title || "").localeCompare(String(b.title || ""), undefined, { sensitivity: "base" });
+  });
+
+  if (visible.length === 0) {
+    grid.innerHTML = `<div class="card" style="grid-column:1/-1; text-align:center; padding:32px; color:var(--text-muted);">No books match your current search or filter.</div>`;
+    return;
+  }
+
+  grid.innerHTML = visible
     .map((book) => {
       const initials = (book.title || "?")
         .split(/\s+/)
@@ -164,8 +218,12 @@ function renderLibrary() {
           ? `<span class="badge badge-amber" title="Chapters removed from site but safely preserved locally">${book.archived_chapters} stub-protected</span>`
           : "";
 
-      const autoSyncBadge = book.auto_sync
-        ? `<span class="badge badge-muted">Daily Sync</span>`
+      const autoSyncBadge = book.completed
+        ? `<span class="badge badge-ok">Completed</span>`
+        : book.auto_sync
+        ? book.sync_time
+          ? `<span class="badge badge-site" title="Custom daily sync time">⏰ ${escapeHtml(book.sync_time)}</span>`
+          : `<span class="badge badge-muted">Daily Sync</span>`
         : `<span class="badge badge-muted">Paused</span>`;
 
       let progressHtml = "";
@@ -183,6 +241,8 @@ function renderLibrary() {
           </div>
         `;
       }
+
+      const isSyncing = book.status === "syncing" || Boolean(book.progress);
 
       return `
         <article class="book-card">
@@ -210,9 +270,11 @@ function renderLibrary() {
           <div class="book-card-footer">
             <button class="btn btn-secondary btn-sm" data-open-book="${book.id}">Manage Chapters</button>
             <div style="display:flex; gap:6px;">
-              <button class="btn btn-secondary btn-sm" data-sync-book="${book.id}" ${book.status === "syncing" ? "disabled" : ""}>
-                ↻ Sync
-              </button>
+              ${
+                isSyncing
+                  ? `<button class="btn btn-danger btn-sm" data-cancel-book="${book.id}">✕ Cancel</button>`
+                  : `<button class="btn btn-secondary btn-sm" data-sync-book="${book.id}">↻ Sync</button>`
+              }
               ${
                 book.has_error_log
                   ? `<a class="btn btn-danger btn-sm" href="/api/books/${book.id}/error-log" title="Download troubleshooting log">↓ Log</a>`
@@ -327,6 +389,9 @@ function renderBookDetail() {
       <div class="badge-row">
         <span class="badge badge-ok">${formatNumber(b.included_chapters)} in EPUB</span>
         <span class="badge badge-muted">${formatNumber(b.total_words)} words</span>
+        ${b.completed ? `<span class="badge badge-ok">Completed</span>` : ""}
+        ${b.sync_time && !b.completed ? `<span class="badge badge-site">⏰ Daily @ ${escapeHtml(b.sync_time)}</span>` : ""}
+        ${b.next_sync_at ? `<span class="badge badge-muted">Next sync: ${formatDate(b.next_sync_at)}</span>` : ""}
         ${b.archived_chapters > 0 ? `<span class="badge badge-amber">${b.archived_chapters} stub-protected</span>` : ""}
         ${b.ignored_chapters > 0 ? `<span class="badge badge-muted">${b.ignored_chapters} ignored</span>` : ""}
       </div>
@@ -346,6 +411,10 @@ function renderBookDetail() {
         <label class="form-check" style="margin:0 8px;">
           <input type="checkbox" id="detailAutoSyncToggle" ${b.auto_sync ? "checked" : ""} />
           <span>Daily Auto-Sync</span>
+        </label>
+        <label class="form-check" style="margin:0 8px;">
+          <input type="checkbox" id="detailCompletedToggle" ${b.completed ? "checked" : ""} />
+          <span>Completed</span>
         </label>
         <button class="btn btn-danger btn-sm" id="detailDeleteBtn" style="margin-left:auto;">
           Delete Book
@@ -406,6 +475,29 @@ function renderBookDetail() {
         body: JSON.stringify({ auto_sync: e.target.checked }),
       });
       showToast(e.target.checked ? "Daily auto-sync enabled." : "Daily auto-sync paused.", "info");
+      await refreshBookDetail();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  document.getElementById("detailCompletedToggle").onchange = async (e) => {
+    try {
+      await api(`/api/books/${b.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ completed: e.target.checked }),
+      });
+      showToast(e.target.checked ? "Book marked as Completed (auto-sync skipped)." : "Book marked as active.", "info");
+      await refreshBookDetail();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  document.getElementById("detailCancelSyncBtn").onclick = async () => {
+    try {
+      await api(`/api/books/${b.id}/cancel`, { method: "POST" });
+      showToast("Cancellation requested — stopping after current chapter...", "warning");
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -454,6 +546,10 @@ function renderChaptersTable() {
         ? `<button class="btn btn-ghost btn-sm" data-preview-chapter="${ch.id}">Preview</button>`
         : "";
 
+      const refetchBtn = !ch.removed_upstream
+        ? `<button class="btn btn-ghost btn-sm" data-refetch-chapter="${ch.id}" title="Re-download this chapter from source">↻</button>`
+        : "";
+
       return `
         <tr class="${rowClass}">
           <td><input type="checkbox" class="ch-checkbox" data-ch-id="${ch.id}" ${checked} /></td>
@@ -461,7 +557,7 @@ function renderChaptersTable() {
           <td>${escapeHtml(ch.title)}</td>
           <td><div class="badge-row" style="margin:0;">${badges.join("")}</div></td>
           <td class="col-words">${ch.downloaded ? formatNumber(ch.word_count) : "—"}</td>
-          <td class="col-actions">${previewBtn} ${toggleBtn}</td>
+          <td class="col-actions">${previewBtn} ${refetchBtn} ${toggleBtn}</td>
         </tr>
       `;
     })
@@ -546,14 +642,22 @@ function populateBookSettingsForm(book) {
   document.getElementById("bs_author").value = book.author || "";
   document.getElementById("bs_tags").value = book.tags || "";
   document.getElementById("bs_description").value = book.description || "";
+  document.getElementById("bs_cover_url").value = book.cover_url || "";
+  document.getElementById("bs_metadata_locked").checked = Boolean(book.metadata_locked);
+  document.getElementById("bs_sync_time").value = book.sync_time || "";
+  document.getElementById("bs_completed").checked = Boolean(book.completed);
   document.getElementById("bs_custom_filename").value = ov.custom_filename || "";
   document.getElementById("bs_output_layout").value = ov.output_layout || "";
   document.getElementById("bs_epub_language").value = ov.epub_language || "";
   document.getElementById("bs_request_delay_ms").value = ov.request_delay_ms || "";
+  document.getElementById("bs_chapter_range_start").value = ov.chapter_range_start || "";
+  document.getElementById("bs_chapter_range_end").value = ov.chapter_range_end || "";
+  document.getElementById("bs_split_every_n_chapters").value = ov.split_every_n_chapters || "";
   document.getElementById("bs_custom_css").value = ov.custom_css || "";
   document.getElementById("bs_site_spam_terms").value = ov.site_spam_terms || "";
   document.getElementById("bs_custom_remove_selectors").value = ov.custom_remove_selectors || "";
   document.getElementById("bs_custom_regex_removals").value = ov.custom_regex_removals || "";
+  document.getElementById("bs_auto_ignore_patterns").value = ov.auto_ignore_patterns || "";
 
   // Tri-state boolean selects: show what Global is currently set to
   document.querySelectorAll("#bookSettingsForm select[data-tri-key]").forEach((sel) => {
@@ -578,10 +682,14 @@ function collectBookSettingsPayload() {
   setOrInherit("output_layout", document.getElementById("bs_output_layout").value);
   setOrInherit("epub_language", document.getElementById("bs_epub_language").value);
   setOrInherit("request_delay_ms", document.getElementById("bs_request_delay_ms").value);
+  setOrInherit("chapter_range_start", document.getElementById("bs_chapter_range_start").value);
+  setOrInherit("chapter_range_end", document.getElementById("bs_chapter_range_end").value);
+  setOrInherit("split_every_n_chapters", document.getElementById("bs_split_every_n_chapters").value);
   setOrInherit("custom_css", document.getElementById("bs_custom_css").value);
   setOrInherit("site_spam_terms", document.getElementById("bs_site_spam_terms").value);
   setOrInherit("custom_remove_selectors", document.getElementById("bs_custom_remove_selectors").value);
   setOrInherit("custom_regex_removals", document.getElementById("bs_custom_regex_removals").value);
+  setOrInherit("auto_ignore_patterns", document.getElementById("bs_auto_ignore_patterns").value);
 
   document.querySelectorAll("#bookSettingsForm select[data-tri-key]").forEach((sel) => {
     setOrInherit(sel.dataset.triKey, sel.value);
@@ -592,8 +700,27 @@ function collectBookSettingsPayload() {
     author: document.getElementById("bs_author").value.trim(),
     tags: document.getElementById("bs_tags").value.trim(),
     description: document.getElementById("bs_description").value,
+    cover_url: document.getElementById("bs_cover_url").value.trim(),
+    metadata_locked: document.getElementById("bs_metadata_locked").checked,
+    sync_time: document.getElementById("bs_sync_time").value.trim(),
+    completed: document.getElementById("bs_completed").checked,
     book_settings: bookSettings,
   };
+}
+
+function renderChapterPreviewBody() {
+  const ch = state.previewChapter;
+  if (!ch) return;
+  const bodyEl = document.getElementById("previewModalBody");
+  const isRaw = state.previewMode === "raw";
+  document.getElementById("previewModeCleaned").classList.toggle("active", !isRaw);
+  document.getElementById("previewModeRaw").classList.toggle("active", isRaw);
+  if (isRaw) {
+    const rawSource = ch.raw_html || ch.content_html || "(No raw HTML stored — re-fetch chapter to capture raw HTML)";
+    bodyEl.innerHTML = `<pre class="preview-raw">${escapeHtml(rawSource)}</pre>`;
+  } else {
+    bodyEl.innerHTML = ch.content_html || "<p><em>No content.</em></p>";
+  }
 }
 
 const AI_PARSER_PROMPT = `Build a NovelOrbit Custom Site Parser JSON for the novel website below so I can import it directly into NovelOrbit's Settings UI.
@@ -703,6 +830,16 @@ async function loadSettings() {
     document.getElementById("set_custom_remove_selectors").value = s.custom_remove_selectors || "";
     document.getElementById("set_custom_regex_removals").value = s.custom_regex_removals || "";
     document.getElementById("set_custom_css").value = s.custom_css || "";
+    document.getElementById("set_auto_ignore_enabled").checked = s.auto_ignore_enabled === "true";
+    document.getElementById("set_auto_ignore_patterns").value = s.auto_ignore_patterns || "";
+    document.getElementById("set_notify_enabled").checked = s.notify_enabled === "true";
+    document.getElementById("set_notify_type").value = s.notify_type || "discord";
+    document.getElementById("set_notify_url").value = s.notify_url || "";
+    document.getElementById("set_notify_token").value = s.notify_token || "";
+    document.getElementById("set_notify_user_key").value = s.notify_user_key || "";
+    document.getElementById("set_notify_on_new_chapters").checked = s.notify_on_new_chapters !== "false";
+    document.getElementById("set_notify_on_stubbed").checked = s.notify_on_stubbed !== "false";
+    document.getElementById("set_notify_on_error").checked = s.notify_on_error !== "false";
     document.getElementById("set_flaresolverr_url").value = s.flaresolverr_url || "";
     document.getElementById("set_user_agent").value = s.user_agent || "";
     document.getElementById("settingsNextSync").textContent = data.next_sync_at
@@ -781,13 +918,36 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("syncAllBtn").onclick = async () => {
     try {
       await api("/api/sync-all", { method: "POST" });
-      showToast("Checking all books for updates...", "info");
+      showToast("Checking all active books for updates...", "info");
       setTimeout(() => {
         if (state.view === "library") loadLibrary();
       }, 400);
     } catch (err) {
       showToast(err.message, "error");
     }
+  };
+
+  document.getElementById("cancelAllBtn").onclick = async () => {
+    try {
+      await api("/api/sync-all/cancel", { method: "POST" });
+      showToast("Cancellation requested for all active syncs.", "warning");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  // Library search, filter & sort
+  document.getElementById("librarySearchInput").oninput = (e) => {
+    state.librarySearch = e.target.value;
+    renderLibrary();
+  };
+  document.getElementById("libraryFilterSelect").onchange = (e) => {
+    state.libraryFilter = e.target.value;
+    renderLibrary();
+  };
+  document.getElementById("librarySortSelect").onchange = (e) => {
+    state.librarySort = e.target.value;
+    renderLibrary();
   };
 
   // Add Book Form
@@ -828,6 +988,17 @@ document.addEventListener("DOMContentLoaded", () => {
     const openEl = e.target.closest("[data-open-book]");
     if (openEl) {
       openBookDetail(Number(openEl.dataset.openBook));
+      return;
+    }
+    const cancelEl = e.target.closest("[data-cancel-book]");
+    if (cancelEl) {
+      const id = Number(cancelEl.dataset.cancelBook);
+      try {
+        await api(`/api/books/${id}/cancel`, { method: "POST" });
+        showToast("Sync cancellation requested...", "warning");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
       return;
     }
     const syncEl = e.target.closest("[data-sync-book]");
@@ -880,6 +1051,31 @@ document.addEventListener("DOMContentLoaded", () => {
       await refreshBookDetail();
     } catch (err) {
       showToast(err.message, "error");
+    }
+  };
+
+  document.getElementById("clearBookSyncTimeBtn").onclick = () => {
+    document.getElementById("bs_sync_time").value = "";
+  };
+
+  document.getElementById("bs_cover_file").onchange = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file || !state.activeBookId) return;
+    const formData = new FormData();
+    formData.append("file", file);
+    try {
+      const res = await fetch(`/api/books/${state.activeBookId}/cover`, {
+        method: "POST",
+        body: formData,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error((data && data.detail) || "Cover upload failed");
+      showToast("Custom cover uploaded! Rebuild EPUB to embed it.", "success");
+      await refreshBookDetail();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      e.target.value = "";
     }
   };
 
@@ -937,6 +1133,26 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
+  document.getElementById("applyAutoIgnoreBtn").onclick = async () => {
+    if (!state.activeBookId) return;
+    try {
+      const res = await api(`/api/books/${state.activeBookId}/chapters/apply-auto-ignore`, {
+        method: "POST",
+      });
+      if (res.ignored_count > 0) {
+        showToast(
+          `Auto-ignored ${res.ignored_count} chapter(s)${res.epub_rebuilt ? " & rebuilt EPUB" : ""}.`,
+          "success"
+        );
+        await refreshBookDetail();
+      } else {
+        showToast("No non-ignored chapters matched your auto-ignore rules.", "info");
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
   document.getElementById("selectAllChapters").onchange = (e) => {
     if (e.target.checked) {
       state.chapters.forEach((c) => state.selectedChapters.add(c.id));
@@ -978,21 +1194,47 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
+    const refetchBtn = e.target.closest("[data-refetch-chapter]");
+    if (refetchBtn) {
+      const chId = Number(refetchBtn.dataset.refetchChapter);
+      try {
+        await api(`/api/books/${state.activeBookId}/chapters/refetch`, {
+          method: "POST",
+          body: JSON.stringify({ chapter_ids: [chId] }),
+        });
+        showToast("Re-fetching chapter from source...", "info");
+        await refreshBookDetail();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      return;
+    }
+
     const previewBtn = e.target.closest("[data-preview-chapter]");
     if (previewBtn) {
       const chId = Number(previewBtn.dataset.previewChapter);
       try {
         const ch = await api(`/api/books/${state.activeBookId}/chapters/${chId}`);
+        state.previewChapter = ch;
+        state.previewMode = "cleaned";
         document.getElementById("previewModalTitle").textContent = ch.title;
         document.getElementById("previewModalMeta").textContent =
           `${formatNumber(ch.word_count)} words · Downloaded ${formatDate(ch.downloaded_at)}`;
-        document.getElementById("previewModalBody").innerHTML =
-          ch.content_html || "<p><em>No content.</em></p>";
+        renderChapterPreviewBody();
         openModal("previewModal");
       } catch (err) {
         showToast(err.message, "error");
       }
     }
+  };
+
+  document.getElementById("previewModeCleaned").onclick = () => {
+    state.previewMode = "cleaned";
+    renderChapterPreviewBody();
+  };
+  document.getElementById("previewModeRaw").onclick = () => {
+    state.previewMode = "raw";
+    renderChapterPreviewBody();
   };
 
   async function runBulkIgnore(ignored) {
@@ -1013,6 +1255,22 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast(err.message, "error");
     }
   }
+
+  document.getElementById("bulkRefetchBtn").onclick = async () => {
+    const ids = Array.from(state.selectedChapters);
+    if (ids.length === 0) return;
+    try {
+      await api(`/api/books/${state.activeBookId}/chapters/refetch`, {
+        method: "POST",
+        body: JSON.stringify({ chapter_ids: ids }),
+      });
+      state.selectedChapters.clear();
+      showToast(`Re-fetching ${ids.length} selected chapter(s)...`, "info");
+      await refreshBookDetail();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
 
   document.getElementById("bulkIgnoreBtn").onclick = () => runBulkIgnore(true);
   document.getElementById("bulkRestoreBtn").onclick = () => runBulkIgnore(false);
@@ -1141,6 +1399,54 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
+  // Test Notification button
+  document.getElementById("testNotifyBtn").onclick = async () => {
+    try {
+      const res = await api("/api/settings/test-notification", {
+        method: "POST",
+        body: JSON.stringify({
+          settings: {
+            notify_type: document.getElementById("set_notify_type").value,
+            notify_url: document.getElementById("set_notify_url").value.trim(),
+            notify_token: document.getElementById("set_notify_token").value.trim(),
+            notify_user_key: document.getElementById("set_notify_user_key").value.trim(),
+          },
+        }),
+      });
+      showToast(`Test notification sent! (${res.detail})`, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  // Backup Import
+  document.getElementById("importBackupFileInput").onchange = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await api("/api/backup/import", {
+        method: "POST",
+        body: JSON.stringify({
+          payload: parsed,
+          import_books: document.getElementById("importBackupBooks").checked,
+          import_parsers: document.getElementById("importBackupParsers").checked,
+          import_settings: document.getElementById("importBackupSettings").checked,
+        }),
+      });
+      showToast(
+        `Imported ${res.books_imported} book(s) (${res.books_skipped} skipped), ${res.parsers_imported} custom parser(s).`,
+        "success"
+      );
+      loadSettings();
+    } catch (err) {
+      showToast(`Import failed: ${err.message}`, "error");
+    } finally {
+      e.target.value = "";
+    }
+  };
+
   // Settings form
   document.getElementById("settingsForm").onsubmit = async (e) => {
     e.preventDefault();
@@ -1175,6 +1481,16 @@ document.addEventListener("DOMContentLoaded", () => {
       custom_remove_selectors: document.getElementById("set_custom_remove_selectors").value.trim(),
       custom_regex_removals: document.getElementById("set_custom_regex_removals").value,
       custom_css: document.getElementById("set_custom_css").value,
+      auto_ignore_enabled: String(document.getElementById("set_auto_ignore_enabled").checked),
+      auto_ignore_patterns: document.getElementById("set_auto_ignore_patterns").value,
+      notify_enabled: String(document.getElementById("set_notify_enabled").checked),
+      notify_type: document.getElementById("set_notify_type").value,
+      notify_url: document.getElementById("set_notify_url").value.trim(),
+      notify_token: document.getElementById("set_notify_token").value.trim(),
+      notify_user_key: document.getElementById("set_notify_user_key").value.trim(),
+      notify_on_new_chapters: String(document.getElementById("set_notify_on_new_chapters").checked),
+      notify_on_stubbed: String(document.getElementById("set_notify_on_stubbed").checked),
+      notify_on_error: String(document.getElementById("set_notify_on_error").checked),
       flaresolverr_url: document.getElementById("set_flaresolverr_url").value.trim(),
       user_agent: document.getElementById("set_user_agent").value.trim(),
     };

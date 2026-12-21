@@ -715,3 +715,239 @@ def test_fetch_html_uses_flaresolverr_when_configured(monkeypatch):
     status, text = asyncio.run(se.fetch_html(None, SAMPLE_BOOK_URL))
     assert (status, text) == (200, "<html>ok</html>")
     assert calls == ["sessions.create", "request.get"]
+
+
+def test_auto_ignore_rules_and_apply_on_demand(tmp_path):
+    from app.parsers.base import ChapterRef
+    from app.sync_engine import (
+        apply_auto_ignore_to_book,
+        compile_auto_ignore_patterns,
+        merge_remote_chapters,
+    )
+
+    db_file = tmp_path / "auto_ignore.db"
+    init_db(db_file)
+
+    with db_session(db_file) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, created_at)
+            VALUES (?, 'RoyalRoad', 'Test Novel', 'Author', '2026-01-01T00:00:00Z')
+            """,
+            (SAMPLE_BOOK_URL,),
+        )
+        book_id = cur.lastrowid
+
+    refs = [
+        ChapterRef(remote_id="1", title="Chapter 1: Beginning", source_url="https://example.com/c1"),
+        ChapterRef(remote_id="2", title="Hiatus Announcement — See you next month!", source_url="https://example.com/c2"),
+        ChapterRef(remote_id="3", title="Chapter 2: The Journey", source_url="https://example.com/c3"),
+        ChapterRef(remote_id="4", title="Patreon Launch & Cover Reveal", source_url="https://example.com/c4"),
+    ]
+    compiled = compile_auto_ignore_patterns("\\bannouncement\\b\n\\bpatreon\\b")
+    stats = merge_remote_chapters(book_id, refs, db_path=db_file, auto_ignore_patterns=compiled)
+    assert stats["added"] == 4
+    assert stats["auto_ignored"] == 2
+
+    # Add a new non-story chapter without auto-ignore, then run apply_auto_ignore_to_book
+    refs2 = refs + [
+        ChapterRef(remote_id="5", title="Author's Note: Schedule Update", source_url="https://example.com/c5"),
+    ]
+    merge_remote_chapters(book_id, refs2, db_path=db_file, auto_ignore_patterns=None)
+    newly_ignored = apply_auto_ignore_to_book(book_id, db_path=db_file)
+    assert newly_ignored == 1
+
+    with db_session(db_file) as conn:
+        rows = conn.execute("SELECT title, ignored FROM chapters WHERE book_id = ? ORDER BY chapter_order", (book_id,)).fetchall()
+        assert [r["ignored"] for r in rows] == [0, 1, 0, 1, 1]
+
+
+def test_chapter_range_and_volume_splitting(tmp_path):
+    from app.epub_builder import build_epubs
+
+    book = {
+        "id": 99,
+        "title": "Mega Epic",
+        "author": "Prolific Author",
+        "source_url": "https://example.com/mega",
+        "description": "Long novel.",
+        "tags": "Fantasy",
+        "cover_path": "",
+    }
+    chapters = [
+        {"title": f"Chapter {i}", "content_html": f"<p>Body of chapter {i}.</p>"}
+        for i in range(1, 6)
+    ]
+    paths = build_epubs(
+        book,
+        chapters,
+        output_dir=str(tmp_path),
+        layout="flat",
+        epub_options={"split_every_n_chapters": 2},
+    )
+    assert len(paths) == 3
+    assert paths[0].name == "Mega Epic - Vol 01.epub"
+    assert paths[1].name == "Mega Epic - Vol 02.epub"
+    assert paths[2].name == "Mega Epic - Vol 03.epub"
+    for p in paths:
+        assert p.is_file() and p.stat().st_size > 100
+
+
+def test_per_book_sync_time_cover_upload_and_backup_roundtrip(tmp_path, monkeypatch):
+    import io
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    import app.database as db_mod
+    import app.main as main_mod
+    import app.scheduler as sched_mod
+
+    db_file = tmp_path / "qol.db"
+    covers_dir = tmp_path / "covers"
+    init_db(db_file)
+    monkeypatch.setattr(db_mod, "DB_PATH", db_file)
+    monkeypatch.setattr(main_mod, "DB_PATH", db_file)
+    monkeypatch.setattr(main_mod, "COVERS_DIR", covers_dir)
+    monkeypatch.setattr(main_mod, "DATA_DIR", tmp_path)
+
+    with db_session(db_file) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, created_at)
+            VALUES (?, 'RoyalRoad', 'Original Title', 'Original Author', '2026-01-01T00:00:00Z')
+            """,
+            (SAMPLE_BOOK_URL,),
+        )
+        book_id = cur.lastrowid
+
+    with TestClient(main_mod.app) as client:
+        # 1. Set manual sync_time & edit title -> auto-locks metadata & schedules per-book job
+        r = client.patch(
+            f"/api/books/{book_id}",
+            json={"title": "Clean Title", "sync_time": "14:30", "completed": False},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["title"] == "Clean Title"
+        assert body["sync_time"] == "14:30"
+        assert body["metadata_locked"] == 1
+        assert body["next_sync_at"] is not None
+        assert book_id in sched_mod.sync_scheduler.list_book_schedules()
+
+        # Invalid sync_time rejected
+        assert client.patch(f"/api/books/{book_id}", json={"sync_time": "99:99"}).status_code == 400
+
+        # 2. Upload custom cover
+        buf = io.BytesIO()
+        Image.new("RGB", (60, 90), color=(99, 102, 241)).save(buf, format="PNG")
+        buf.seek(0)
+        r_cov = client.post(
+            f"/api/books/{book_id}/cover",
+            files={"file": ("cover.png", buf.read(), "image/png")},
+        )
+        assert r_cov.status_code == 200
+        assert r_cov.json()["has_cover"] is True
+
+        # 3. Export JSON backup & SQLite DB backup
+        r_exp = client.get("/api/backup/export")
+        assert r_exp.status_code == 200
+        bundle = r_exp.json()
+        assert bundle["format"] == "novelorbit-backup-v1"
+        assert len(bundle["books"]) == 1
+        assert bundle["books"][0]["sync_time"] == "14:30"
+
+        r_db = client.get("/api/backup/database")
+        assert r_db.status_code == 200
+        assert r_db.content[:15] == b"SQLite format 3"
+
+        # 4. Delete book and re-import from backup bundle
+        assert client.delete(f"/api/books/{book_id}").status_code == 200
+        assert len(client.get("/api/books").json()) == 0
+
+        r_imp = client.post(
+            "/api/backup/import",
+            json={"payload": bundle, "import_books": True, "import_parsers": True, "import_settings": False},
+        )
+        assert r_imp.status_code == 200
+        assert r_imp.json()["books_imported"] == 1
+        restored = client.get("/api/books").json()[0]
+        assert restored["title"] == "Clean Title"
+        assert restored["sync_time"] == "14:30"
+
+
+def test_cancel_sync_and_refetch_chapters(tmp_path, monkeypatch):
+    import asyncio
+    import app.sync_engine as sync_engine
+
+    db_file = tmp_path / "cancel_refetch.db"
+    out_dir = tmp_path / "out"
+    init_db(db_file)
+    update_settings({"output_dir": str(out_dir), "request_delay_ms": "10"}, db_path=db_file)
+
+    with db_session(db_file) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, created_at)
+            VALUES (?, 'RoyalRoad', 'Super Supportive', 'Sleyca', '2026-01-01T00:00:00Z')
+            """,
+            (SAMPLE_BOOK_URL,),
+        )
+        book_id = cur.lastrowid
+
+    fetch_count = {"n": 0}
+
+    async def fake_fetch_html(_client, url: str):
+        if "/chapter/" not in url:
+            return 200, SAMPLE_FICTION_HTML
+        fetch_count["n"] += 1
+        # Request cancel right after fetching the first chapter
+        if fetch_count["n"] == 1:
+            sync_engine.sync_progress.request_cancel(book_id)
+        return 200, SAMPLE_CHAPTER_HTML
+
+    monkeypatch.setattr(sync_engine, "fetch_html", fake_fetch_html)
+    res = asyncio.run(sync_engine.sync_book(book_id, db_path=db_file, schedule_retries=False))
+    assert res["status"] == "cancelled"
+    assert res["downloaded"] == 1
+
+    # Verify raw_html was stored for the downloaded chapter, then refetch it with updated text
+    with db_session(db_file) as conn:
+        ch = conn.execute("SELECT * FROM chapters WHERE book_id = ? AND downloaded = 1", (book_id,)).fetchone()
+        assert ch is not None
+        assert ch["raw_html"] != ""
+        ch_id = ch["id"]
+
+    async def fake_refetch_html(_client, _url: str):
+        return 200, SAMPLE_CHAPTER_HTML.replace("Alden looked up at the twilight sky", "Alden revised the twilight sky")
+
+    monkeypatch.setattr(sync_engine, "fetch_html", fake_refetch_html)
+    ref_res = asyncio.run(sync_engine.refetch_chapters(book_id, [ch_id], db_path=db_file))
+    assert ref_res["refetched"] == 1
+    with db_session(db_file) as conn:
+        ch2 = conn.execute("SELECT content_html, raw_html FROM chapters WHERE id = ?", (ch_id,)).fetchone()
+        assert "Alden revised the twilight sky" in ch2["content_html"]
+        assert "Alden revised the twilight sky" in ch2["raw_html"]
+
+
+def test_webhook_notifier_dispatch(monkeypatch):
+    import asyncio
+    import app.notifier as notifier_mod
+
+    sent = []
+
+    def respond(request):
+        sent.append((str(request.url), request.content.decode("utf-8", errors="ignore")))
+        return httpx.Response(204)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", partial(real, transport=httpx.MockTransport(respond)))
+
+    ok, detail = asyncio.run(
+        notifier_mod.send_test_notification(
+            {"notify_type": "discord", "notify_url": "https://discord.com/api/webhooks/123/abc"}
+        )
+    )
+    assert ok is True
+    assert "discord" in detail
+    assert len(sent) == 1
+    assert "NovelOrbit Test Notification" in sent[0][1]
+

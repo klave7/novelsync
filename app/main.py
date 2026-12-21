@@ -1,20 +1,29 @@
 import asyncio
+from datetime import datetime, timezone
+import io
 import json
+import re
+import sqlite3
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+import httpx
+from PIL import Image
+from starlette.background import BackgroundTask
 
 from app.cleaner import clean_chapter_html
-from app.config import BOOK_OVERRIDE_KEYS, ERROR_LOGS_DIR, STATIC_DIR
+from app.config import BOOK_OVERRIDE_KEYS, COVERS_DIR, DATA_DIR, DB_PATH, ERROR_LOGS_DIR, STATIC_DIR
 from app.database import (
     add_log,
     db_session,
     delete_custom_parser,
     get_all_settings,
+    get_connection,
     get_effective_book_settings,
     get_logs,
     get_setting,
@@ -23,21 +32,28 @@ from app.database import (
     parse_book_overrides,
     update_settings,
     upsert_custom_parser,
+    utc_now_iso,
 )
 from app.models import (
     AddBookRequest,
+    BackupImportRequest,
     BulkChapterIgnoreRequest,
     ChapterIgnoreRequest,
     CustomParserImportRequest,
+    RefetchChaptersRequest,
     TestCleanerRequest,
     UpdateBookRequest,
     UpdateSettingsRequest,
 )
+from app.notifier import send_test_notification
 from app.parsers import BotProtectionError, ParseError, registry
 from app.scheduler import sync_scheduler
 from app.sync_engine import (
     add_book_from_url,
+    apply_auto_ignore_to_book,
+    download_cover,
     rebuild_book_epub,
+    refetch_chapters,
     sync_all_books,
     sync_book,
     sync_progress,
@@ -85,6 +101,12 @@ def _enrich_book(conn, row) -> Dict[str, Any]:
     book["pending_retry"] = sync_progress.get_retry(book["id"])
     book["book_settings"] = parse_book_overrides(book.get("settings_json"))
     book["effective_settings"] = get_effective_book_settings(book)
+    book["next_sync_at"] = sync_scheduler.next_run_time_for_book(
+        book["id"],
+        auto_sync=bool(book.get("auto_sync")),
+        completed=bool(book.get("completed")),
+        sync_time=book.get("sync_time") or "",
+    )
     return book
 
 
@@ -127,7 +149,9 @@ def get_book(book_id: int) -> Dict[str, Any]:
 
 
 @app.patch("/api/books/{book_id}")
-def update_book(book_id: int, req: UpdateBookRequest) -> Dict[str, Any]:
+async def update_book(book_id: int, req: UpdateBookRequest) -> Dict[str, Any]:
+    sync_time_re = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
     with db_session() as conn:
         row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
         if not row:
@@ -139,6 +163,34 @@ def update_book(book_id: int, req: UpdateBookRequest) -> Dict[str, Any]:
         tags = req.tags.strip() if req.tags is not None else row["tags"]
         cover_url = req.cover_url.strip() if req.cover_url is not None else row["cover_url"]
         auto_sync = (1 if req.auto_sync else 0) if req.auto_sync is not None else row["auto_sync"]
+        completed = (1 if req.completed else 0) if req.completed is not None else row["completed"]
+
+        sync_time = row["sync_time"] or ""
+        if req.sync_time is not None:
+            cleaned_time = req.sync_time.strip()
+            if cleaned_time and not sync_time_re.match(cleaned_time):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid sync_time format. Use 24-hour HH:MM (e.g. 04:30) or leave blank.",
+                )
+            sync_time = cleaned_time
+
+        metadata_changed = (
+            (req.title is not None and title != row["title"])
+            or (req.author is not None and author != row["author"])
+            or (req.description is not None and description != row["description"])
+            or (req.tags is not None and tags != row["tags"])
+            or (req.cover_url is not None and cover_url != row["cover_url"])
+        )
+        if req.metadata_locked is not None:
+            metadata_locked = 1 if req.metadata_locked else 0
+        elif metadata_changed:
+            metadata_locked = 1
+        else:
+            metadata_locked = row["metadata_locked"]
+
+        cover_url_changed = req.cover_url is not None and cover_url != (row["cover_url"] or "")
+        cover_path = row["cover_path"] or ""
 
         overrides = parse_book_overrides(row["settings_json"])
         if req.book_settings is not None:
@@ -150,17 +202,95 @@ def update_book(book_id: int, req: UpdateBookRequest) -> Dict[str, Any]:
                 else:
                     overrides[k] = str(v)
 
+        schedule_changed = (
+            sync_time != (row["sync_time"] or "")
+            or auto_sync != row["auto_sync"]
+            or completed != row["completed"]
+        )
+
         conn.execute(
             """
             UPDATE books
             SET title = ?, author = ?, description = ?, tags = ?, cover_url = ?,
-                auto_sync = ?, settings_json = ?
+                auto_sync = ?, sync_time = ?, completed = ?, metadata_locked = ?,
+                settings_json = ?
             WHERE id = ?
             """,
-            (title, author, description, tags, cover_url, auto_sync, json.dumps(overrides), book_id),
+            (
+                title,
+                author,
+                description,
+                tags,
+                cover_url,
+                auto_sync,
+                sync_time,
+                completed,
+                metadata_locked,
+                json.dumps(overrides),
+                book_id,
+            ),
         )
+
+    if cover_url_changed and cover_url:
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                new_cover_path = await download_cover(client, book_id, cover_url)
+            if new_cover_path:
+                with db_session() as conn:
+                    conn.execute(
+                        "UPDATE books SET cover_path = ?, last_updated_at = ? WHERE id = ?",
+                        (new_cover_path, utc_now_iso(), book_id),
+                    )
+        except Exception:
+            pass
+
+    if schedule_changed:
+        sync_scheduler.reload_schedule()
+
+    with db_session() as conn:
         updated = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
         return _enrich_book(conn, updated)
+
+
+@app.post("/api/books/{book_id}/cover")
+async def upload_book_cover(book_id: int, file: UploadFile = File(...)) -> Dict[str, Any]:
+    with db_session() as conn:
+        row = conn.execute("SELECT id, title FROM books WHERE id = ?", (book_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Book not found")
+        title = row["title"]
+
+    raw = await file.read()
+    if not raw or len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Cover image must be between 1 byte and 10 MB.")
+
+    try:
+        img = Image.open(io.BytesIO(raw))
+        fmt = (img.format or "JPEG").upper()
+        img.verify()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Uploaded file is not a valid image.")
+
+    ext = ".png" if fmt == "PNG" else ".webp" if fmt == "WEBP" else ".jpg"
+    COVERS_DIR.mkdir(parents=True, exist_ok=True)
+    # Remove any older cover with a different extension
+    for old_ext in (".jpg", ".jpeg", ".png", ".webp"):
+        old_file = COVERS_DIR / f"book_{book_id}{old_ext}"
+        if old_file.exists():
+            old_file.unlink(missing_ok=True)
+    out_path = COVERS_DIR / f"book_{book_id}{ext}"
+    out_path.write_bytes(raw)
+
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE books SET cover_path = ?, metadata_locked = 1, last_updated_at = ? WHERE id = ?",
+            (str(out_path), utc_now_iso(), book_id),
+        )
+        updated = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+        book = _enrich_book(conn, updated)
+
+    add_log(f"Uploaded custom cover for '{title}'.", level="info", book_id=book_id)
+    return book
 
 
 @app.delete("/api/books/{book_id}")
@@ -187,6 +317,7 @@ def delete_book(
         except OSError:
             pass
 
+    sync_scheduler.reload_schedule()
     add_log(f"Removed '{book['title']}' from library.", level="info")
     return {"deleted": True, "book_id": book_id}
 
@@ -202,10 +333,22 @@ async def trigger_book_sync(book_id: int) -> Dict[str, Any]:
     return {"started": True, "book_id": book_id}
 
 
+@app.post("/api/books/{book_id}/cancel")
+def cancel_book_sync(book_id: int) -> Dict[str, Any]:
+    cancelled = sync_progress.request_cancel(book_id)
+    return {"cancelled": cancelled, "book_id": book_id}
+
+
 @app.post("/api/sync-all")
 async def trigger_sync_all() -> Dict[str, Any]:
     asyncio.create_task(sync_all_books(only_auto_sync=False))
     return {"started": True}
+
+
+@app.post("/api/sync-all/cancel")
+def cancel_all_syncs() -> Dict[str, Any]:
+    count = sync_progress.request_cancel_all()
+    return {"cancelled": True, "active_jobs_signalled": count}
 
 
 @app.post("/api/books/{book_id}/rebuild")
@@ -406,6 +549,40 @@ def bulk_set_chapters_ignored(
     return {"updated": updated, "ignored": req.ignored, "epub_rebuilt": rebuilt}
 
 
+@app.post("/api/books/{book_id}/chapters/refetch")
+async def trigger_refetch_chapters(
+    book_id: int,
+    req: RefetchChaptersRequest,
+) -> Dict[str, Any]:
+    with db_session() as conn:
+        row = conn.execute("SELECT id FROM books WHERE id = ?", (book_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Book not found")
+    if not req.chapter_ids:
+        raise HTTPException(status_code=400, detail="No chapter IDs provided.")
+    asyncio.create_task(refetch_chapters(book_id, req.chapter_ids))
+    return {"started": True, "book_id": book_id, "count": len(req.chapter_ids)}
+
+
+@app.post("/api/books/{book_id}/chapters/apply-auto-ignore")
+def trigger_apply_auto_ignore(book_id: int) -> Dict[str, Any]:
+    try:
+        ignored_count = apply_auto_ignore_to_book(book_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    rebuilt = False
+    if ignored_count > 0 and get_setting("auto_rebuild_on_ignore").lower() == "true":
+        rebuilt = rebuild_book_epub(book_id) is not None
+    if ignored_count > 0:
+        add_log(
+            f"Auto-ignore rules matched and ignored {ignored_count} chapter(s).",
+            level="info",
+            book_id=book_id,
+        )
+    return {"ignored_count": ignored_count, "epub_rebuilt": rebuilt}
+
+
 # --- Settings, Logs, Status ---
 
 
@@ -426,6 +603,204 @@ def save_settings(req: UpdateSettingsRequest) -> Dict[str, Any]:
         "settings": updated,
         "next_sync_at": sync_scheduler.next_run_time(),
     }
+
+
+@app.post("/api/settings/test-notification")
+async def test_notification(req: Optional[UpdateSettingsRequest] = None) -> Dict[str, Any]:
+    merged = get_all_settings()
+    if req and req.settings:
+        merged.update(req.settings)
+    ok, detail = await send_test_notification(merged)
+    if not ok:
+        raise HTTPException(status_code=400, detail=detail)
+    return {"ok": True, "detail": detail}
+
+
+# --- Backup & Migration API ---
+
+
+@app.get("/api/backup/export")
+def export_backup():
+    settings = get_all_settings()
+    parsers = list_custom_parsers()
+    with db_session() as conn:
+        book_rows = conn.execute("SELECT * FROM books ORDER BY id ASC").fetchall()
+        books_out: List[Dict[str, Any]] = []
+        for b in book_rows:
+            ignored_rows = conn.execute(
+                "SELECT source_url FROM chapters WHERE book_id = ? AND ignored = 1",
+                (b["id"],),
+            ).fetchall()
+            books_out.append(
+                {
+                    "source_url": b["source_url"],
+                    "site_name": b["site_name"],
+                    "title": b["title"],
+                    "author": b["author"],
+                    "description": b["description"],
+                    "tags": b["tags"],
+                    "cover_url": b["cover_url"],
+                    "auto_sync": bool(b["auto_sync"]),
+                    "sync_time": b["sync_time"] or "",
+                    "completed": bool(b["completed"]),
+                    "metadata_locked": bool(b["metadata_locked"]),
+                    "book_settings": parse_book_overrides(b["settings_json"]),
+                    "ignored_chapter_urls": [r["source_url"] for r in ignored_rows],
+                }
+            )
+
+    bundle = {
+        "format": "novelorbit-backup-v1",
+        "exported_at": utc_now_iso(),
+        "settings": settings,
+        "custom_parsers": [
+            {"name": p["name"], "domains": p["domains"], "config": p["config"]}
+            for p in parsers
+        ],
+        "books": books_out,
+    }
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return JSONResponse(
+        content=bundle,
+        headers={
+            "Content-Disposition": f'attachment; filename="novelorbit-backup-{ts}.json"'
+        },
+    )
+
+
+@app.post("/api/backup/import")
+def import_backup(req: BackupImportRequest) -> Dict[str, Any]:
+    data = req.payload
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Backup payload must be a JSON object.")
+
+    imported_settings = False
+    parsers_imported = 0
+    books_imported = 0
+    books_skipped = 0
+
+    if req.import_settings and isinstance(data.get("settings"), dict):
+        update_settings({str(k): str(v) for k, v in data["settings"].items() if v is not None})
+        imported_settings = True
+
+    if req.import_parsers and isinstance(data.get("custom_parsers"), list):
+        for p in data["custom_parsers"]:
+            if not isinstance(p, dict):
+                continue
+            cfg = p.get("config") if isinstance(p.get("config"), dict) else p
+            name = str(cfg.get("name") or p.get("name") or "").strip()
+            raw_domains = cfg.get("domains") or []
+            if isinstance(raw_domains, str):
+                raw_domains = [d.strip() for d in raw_domains.split(",") if d.strip()]
+            domains = [str(d).strip().lower().lstrip("www.") for d in raw_domains if str(d).strip()]
+            if name and domains and cfg.get("chapter_link_selector") and cfg.get("content_selector"):
+                upsert_custom_parser(name=name, domains=domains, config=cfg)
+                parsers_imported += 1
+
+    if req.import_books and isinstance(data.get("books"), list):
+        now = utc_now_iso()
+        with db_session() as conn:
+            for b in data["books"]:
+                if not isinstance(b, dict) or not b.get("source_url"):
+                    continue
+                url = str(b["source_url"]).strip()
+                existing = conn.execute(
+                    "SELECT id FROM books WHERE source_url = ?", (url,)
+                ).fetchone()
+                if existing:
+                    books_skipped += 1
+                    continue
+                raw_overrides = b.get("book_settings") if isinstance(b.get("book_settings"), dict) else {}
+                clean_overrides = {
+                    k: str(v)
+                    for k, v in raw_overrides.items()
+                    if k in BOOK_OVERRIDE_KEYS and v is not None
+                }
+                cur = conn.execute(
+                    """
+                    INSERT INTO books (
+                        source_url, site_name, title, author, description, tags,
+                        cover_url, auto_sync, sync_time, completed, metadata_locked,
+                        status, settings_json, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
+                    """,
+                    (
+                        url,
+                        str(b.get("site_name") or "Imported"),
+                        str(b.get("title") or "Untitled"),
+                        str(b.get("author") or "Unknown"),
+                        str(b.get("description") or ""),
+                        str(b.get("tags") or ""),
+                        str(b.get("cover_url") or ""),
+                        1 if b.get("auto_sync", True) else 0,
+                        str(b.get("sync_time") or ""),
+                        1 if b.get("completed", False) else 0,
+                        1 if b.get("metadata_locked", False) else 0,
+                        json.dumps(clean_overrides),
+                        now,
+                    ),
+                )
+                new_book_id = cur.lastrowid
+                # Pre-seed ignored chapter URLs so future syncs remember them
+                ignored_urls = b.get("ignored_chapter_urls") or []
+                for idx, ch_url in enumerate(ignored_urls, start=1):
+                    if not ch_url:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO chapters (
+                            book_id, source_url, title, chapter_order, ignored, created_at
+                        )
+                        VALUES (?, ?, ?, ?, 1, ?)
+                        """,
+                        (new_book_id, str(ch_url), f"Ignored Chapter {idx}", idx, now),
+                    )
+                books_imported += 1
+
+    sync_scheduler.reload_schedule()
+    add_log(
+        f"Imported backup: {books_imported} book(s) added ({books_skipped} skipped), "
+        f"{parsers_imported} custom parser(s), settings={'yes' if imported_settings else 'no'}.",
+        level="info",
+    )
+    return {
+        "imported_settings": imported_settings,
+        "parsers_imported": parsers_imported,
+        "books_imported": books_imported,
+        "books_skipped": books_skipped,
+    }
+
+
+@app.get("/api/backup/database")
+def download_sqlite_backup():
+    if not DB_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Database file not found")
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(
+        prefix="novelorbit_bak_", suffix=".db", dir=str(DATA_DIR), delete=False
+    )
+    tmp_path = Path(tmp.name)
+    tmp.close()
+
+    src_conn = get_connection()
+    dst_conn = sqlite3.connect(str(tmp_path))
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    def _cleanup(p: Path) -> None:
+        p.unlink(missing_ok=True)
+
+    return FileResponse(
+        str(tmp_path),
+        media_type="application/x-sqlite3",
+        filename=f"novelorbit-{ts}.db",
+        background=BackgroundTask(_cleanup, tmp_path),
+    )
 
 
 @app.get("/api/logs")

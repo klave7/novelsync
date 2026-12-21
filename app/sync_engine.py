@@ -2,9 +2,10 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 import random
+import re
 import traceback
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -19,7 +20,8 @@ from app.database import (
     get_logs,
     utc_now_iso,
 )
-from app.epub_builder import build_epub
+from app.epub_builder import build_epubs
+from app.notifier import send_notification
 from app.parsers import BotProtectionError, ParseError, registry
 
 
@@ -31,6 +33,37 @@ class SyncProgress:
         self._locks: Dict[int, asyncio.Lock] = {}
         self._retries: Dict[int, Dict[str, Any]] = {}
         self._retry_tasks: Dict[int, asyncio.Task] = {}
+        self._cancelled: Set[int] = set()
+        self._cancel_all: bool = False
+
+    def request_cancel(self, book_id: int) -> bool:
+        self.cancel_retry(book_id)
+        if book_id in self._jobs:
+            self._cancelled.add(book_id)
+            return True
+        return False
+
+    def request_cancel_all(self) -> int:
+        self._cancel_all = True
+        for bid in list(self._retries.keys()):
+            self.cancel_retry(bid)
+        count = 0
+        for bid in list(self._jobs.keys()):
+            self._cancelled.add(bid)
+            count += 1
+        return count
+
+    def is_cancelled(self, book_id: int) -> bool:
+        return self._cancel_all or (book_id in self._cancelled)
+
+    def is_cancel_all(self) -> bool:
+        return self._cancel_all
+
+    def clear_cancel(self, book_id: int) -> None:
+        self._cancelled.discard(book_id)
+
+    def reset_cancel_all(self) -> None:
+        self._cancel_all = False
 
     def get_lock(self, book_id: int) -> asyncio.Lock:
         if book_id not in self._locks:
@@ -207,10 +240,81 @@ async def download_cover(
         return ""
 
 
+def compile_auto_ignore_patterns(raw_patterns: str) -> List[re.Pattern]:
+    compiled: List[re.Pattern] = []
+    for line in (raw_patterns or "").splitlines():
+        pat = line.strip()
+        if not pat:
+            continue
+        try:
+            compiled.append(re.compile(pat, re.IGNORECASE))
+        except re.error:
+            compiled.append(re.compile(re.escape(pat), re.IGNORECASE))
+    return compiled
+
+
+def matches_auto_ignore(title: str, compiled_patterns: List[re.Pattern]) -> bool:
+    if not title or not compiled_patterns:
+        return False
+    return any(rx.search(title) for rx in compiled_patterns)
+
+
+def apply_auto_ignore_to_book(
+    book_id: int,
+    db_path: Optional[Path] = None,
+) -> int:
+    """Apply the book's effective auto-ignore title patterns to all non-ignored chapters."""
+    global_settings = get_all_settings(db_path)
+    with db_session(db_path) as conn:
+        book_row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+        if not book_row:
+            raise ValueError(f"Book {book_id} not found.")
+        effective = get_effective_book_settings(dict(book_row), global_settings)
+        compiled = compile_auto_ignore_patterns(effective.get("auto_ignore_patterns", ""))
+        if not compiled:
+            return 0
+        rows = conn.execute(
+            "SELECT id, title FROM chapters WHERE book_id = ? AND ignored = 0",
+            (book_id,),
+        ).fetchall()
+        matched_ids = [r["id"] for r in rows if matches_auto_ignore(r["title"], compiled)]
+        if matched_ids:
+            placeholders = ",".join("?" for _ in matched_ids)
+            conn.execute(
+                f"UPDATE chapters SET ignored = 1 WHERE id IN ({placeholders})",
+                matched_ids,
+            )
+        return len(matched_ids)
+
+
+def _parse_int_opt(settings: Dict[str, str], key: str) -> Optional[int]:
+    raw = str(settings.get(key) or "").strip()
+    if not raw:
+        return None
+    try:
+        val = int(raw)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+def _chapter_in_range(
+    chapter_order: int,
+    range_start: Optional[int],
+    range_end: Optional[int],
+) -> bool:
+    if range_start is not None and chapter_order < range_start:
+        return False
+    if range_end is not None and chapter_order > range_end:
+        return False
+    return True
+
+
 def merge_remote_chapters(
     book_id: int,
     remote_chapters: List[Any],
     db_path: Optional[Path] = None,
+    auto_ignore_patterns: Optional[List[re.Pattern]] = None,
 ) -> Dict[str, int]:
     """
     Stub-safe chapter merge:
@@ -219,9 +323,11 @@ def merge_remote_chapters(
     - Existing chapters already in DB (downloaded or ignored) are matched by remote_id or source_url.
     - New chapters are inserted with chapter_order continuing after existing chapters so archived
       early chapters keep their original reading order.
+    - If `auto_ignore_patterns` is provided, newly inserted chapters matching any pattern are marked ignored.
     """
     now = utc_now_iso()
     added_count = 0
+    auto_ignored_count = 0
     removed_upstream_count = 0
 
     with db_session(db_path) as conn:
@@ -273,13 +379,20 @@ def merge_remote_chapters(
                 )
             else:
                 max_order += 1
+                should_ignore = (
+                    1
+                    if auto_ignore_patterns and matches_auto_ignore(ref.title, auto_ignore_patterns)
+                    else 0
+                )
+                if should_ignore:
+                    auto_ignored_count += 1
                 conn.execute(
                     """
                     INSERT INTO chapters (
                         book_id, remote_id, source_url, title, chapter_order,
-                        published_at, created_at
+                        ignored, published_at, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         book_id,
@@ -287,6 +400,7 @@ def merge_remote_chapters(
                         ref.source_url,
                         ref.title,
                         max_order,
+                        should_ignore,
                         ref.published_at,
                         now,
                     ),
@@ -306,6 +420,7 @@ def merge_remote_chapters(
 
     return {
         "added": added_count,
+        "auto_ignored": auto_ignored_count,
         "newly_removed_upstream": removed_upstream_count,
     }
 
@@ -353,13 +468,20 @@ def rebuild_book_epub(
             """,
             (book_id,),
         ).fetchall()
-        chapters = [dict(r) for r in chapter_rows]
+        range_start = _parse_int_opt(effective, "chapter_range_start")
+        range_end = _parse_int_opt(effective, "chapter_range_end")
+        chapters = [
+            dict(r)
+            for r in chapter_rows
+            if _chapter_in_range(r["chapter_order"], range_start, range_end)
+        ]
 
         if reclean and chapters:
             cleaner_opts = _build_cleaner_options(effective)
             for ch in chapters:
+                source_html = ch.get("raw_html") or ch.get("content_html") or ""
                 cleaned_html, wc = clean_chapter_html(
-                    ch.get("content_html") or "",
+                    source_html,
                     chapter_title=ch.get("title") or "",
                     options=cleaner_opts,
                 )
@@ -381,15 +503,17 @@ def rebuild_book_epub(
         "include_cover": _bool_opt(effective, "include_cover", True),
         "epub_language": effective.get("epub_language", "en"),
         "custom_css": effective.get("custom_css", ""),
+        "split_every_n_chapters": _parse_int_opt(effective, "split_every_n_chapters") or 0,
     }
 
-    epub_path = build_epub(
+    epub_paths = build_epubs(
         book,
         chapters,
         output_dir=output_dir,
         layout=layout,
         epub_options=epub_options,
     )
+    epub_path = epub_paths[0]
 
     with db_session(db_path) as conn:
         conn.execute(
@@ -477,9 +601,24 @@ async def add_book_from_url(
                     (cover_path, book_id),
                 )
 
-    merge_stats = merge_remote_chapters(book_id, meta.chapters, db_path=db_path)
+    auto_patterns = (
+        compile_auto_ignore_patterns(settings.get("auto_ignore_patterns", ""))
+        if _bool_opt(settings, "auto_ignore_enabled", False)
+        else None
+    )
+    merge_stats = merge_remote_chapters(
+        book_id,
+        meta.chapters,
+        db_path=db_path,
+        auto_ignore_patterns=auto_patterns,
+    )
+    extra_msg = (
+        f", {merge_stats['auto_ignored']} auto-ignored"
+        if merge_stats.get("auto_ignored")
+        else ""
+    )
     add_log(
-        f"Added '{meta.title}' by {meta.author} ({merge_stats['added']} chapters found).",
+        f"Added '{meta.title}' by {meta.author} ({merge_stats['added']} chapters found{extra_msg}).",
         level="info",
         book_id=book_id,
         db_path=db_path,
@@ -649,6 +788,7 @@ async def sync_book(
         return {"status": "already_running", "book_id": book_id}
 
     sync_progress.cancel_retry(book_id)
+    sync_progress.clear_cancel(book_id)
 
     async with lock:
         with db_session(db_path) as conn:
@@ -698,6 +838,7 @@ async def sync_book(
         downloaded_now = 0
         failed_chapters = 0
         epub_built = False
+        was_cancelled = False
         last_failed_chapter: Optional[Dict[str, Any]] = None
         last_http_status: Optional[int] = None
         last_html_snippet = ""
@@ -724,47 +865,84 @@ async def sync_book(
                 if extra_chapters:
                     meta.chapters = extra_chapters
 
-                # Update cover if missing
-                cover_path = book.get("cover_path") or ""
-                if meta.cover_url and (not cover_path or not Path(cover_path).is_file()):
-                    cover_path = await download_cover(client, book_id, meta.cover_url)
+                # Update metadata & cover unless user locked metadata
+                if not book.get("metadata_locked"):
+                    cover_path = book.get("cover_path") or ""
+                    if meta.cover_url and (not cover_path or not Path(cover_path).is_file()):
+                        cover_path = await download_cover(client, book_id, meta.cover_url)
 
-                with db_session(db_path) as conn:
-                    conn.execute(
-                        """
-                        UPDATE books
-                        SET description = CASE WHEN ? != '' THEN ? ELSE description END,
-                            tags = CASE WHEN ? != '' THEN ? ELSE tags END,
-                            cover_url = CASE WHEN ? != '' THEN ? ELSE cover_url END,
-                            cover_path = CASE WHEN ? != '' THEN ? ELSE cover_path END,
-                            last_checked_at = ?
-                        WHERE id = ?
-                        """,
-                        (
-                            meta.description,
-                            meta.description,
-                            ", ".join(meta.tags),
-                            ", ".join(meta.tags),
-                            meta.cover_url,
-                            meta.cover_url,
-                            cover_path,
-                            cover_path,
-                            utc_now_iso(),
-                            book_id,
-                        ),
-                    )
+                    with db_session(db_path) as conn:
+                        conn.execute(
+                            """
+                            UPDATE books
+                            SET description = CASE WHEN ? != '' THEN ? ELSE description END,
+                                tags = CASE WHEN ? != '' THEN ? ELSE tags END,
+                                cover_url = CASE WHEN ? != '' THEN ? ELSE cover_url END,
+                                cover_path = CASE WHEN ? != '' THEN ? ELSE cover_path END,
+                                last_checked_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                meta.description,
+                                meta.description,
+                                ", ".join(meta.tags),
+                                ", ".join(meta.tags),
+                                meta.cover_url,
+                                meta.cover_url,
+                                cover_path,
+                                cover_path,
+                                utc_now_iso(),
+                                book_id,
+                            ),
+                        )
+                else:
+                    with db_session(db_path) as conn:
+                        conn.execute(
+                            "UPDATE books SET last_checked_at = ? WHERE id = ?",
+                            (utc_now_iso(), book_id),
+                        )
 
-                merge_stats = merge_remote_chapters(book_id, meta.chapters, db_path=db_path)
-                if merge_stats["newly_removed_upstream"] > 0:
+                auto_patterns = (
+                    compile_auto_ignore_patterns(effective.get("auto_ignore_patterns", ""))
+                    if _bool_opt(effective, "auto_ignore_enabled", False)
+                    else None
+                )
+                merge_stats = merge_remote_chapters(
+                    book_id,
+                    meta.chapters,
+                    db_path=db_path,
+                    auto_ignore_patterns=auto_patterns,
+                )
+                if merge_stats.get("auto_ignored", 0) > 0:
                     add_log(
+                        f"'{book['title']}': auto-ignored {merge_stats['auto_ignored']} non-story chapter(s).",
+                        level="info",
+                        book_id=book_id,
+                        db_path=db_path,
+                    )
+                if merge_stats["newly_removed_upstream"] > 0:
+                    stub_msg = (
                         f"'{book['title']}': {merge_stats['newly_removed_upstream']} chapter(s) "
-                        f"were removed from {parser.site_name} (likely stubbed) — kept safely in your local archive!",
+                        f"were removed from {parser.site_name} (likely stubbed) — kept safely in your local archive!"
+                    )
+                    add_log(
+                        stub_msg,
                         level="warning",
                         book_id=book_id,
                         db_path=db_path,
                     )
+                    await send_notification(
+                        settings,
+                        event="stubbed",
+                        title=f"Stub Alert: {book['title']}",
+                        message=stub_msg,
+                        book=book,
+                        db_path=db_path,
+                    )
 
-                # Fetch chapters that still need downloading (skip ignored & removed_upstream)
+                # Fetch chapters that still need downloading (skip ignored, removed_upstream, and out-of-range)
+                range_start = _parse_int_opt(effective, "chapter_range_start")
+                range_end = _parse_int_opt(effective, "chapter_range_end")
                 with db_session(db_path) as conn:
                     pending_rows = conn.execute(
                         """
@@ -774,7 +952,11 @@ async def sync_book(
                         """,
                         (book_id,),
                     ).fetchall()
-                    pending = [dict(r) for r in pending_rows]
+                    pending = [
+                        dict(r)
+                        for r in pending_rows
+                        if _chapter_in_range(r["chapter_order"], range_start, range_end)
+                    ]
 
                 total_pending = len(pending)
                 if total_pending > 0:
@@ -786,6 +968,9 @@ async def sync_book(
                     )
 
                 for idx, ch in enumerate(pending, start=1):
+                    if sync_progress.is_cancelled(book_id):
+                        was_cancelled = True
+                        break
                     sync_progress.set_progress(
                         book_id,
                         "downloading",
@@ -832,13 +1017,14 @@ async def sync_book(
                             conn.execute(
                                 """
                                 UPDATE chapters
-                                SET title = ?, content_html = ?, word_count = ?,
+                                SET title = ?, content_html = ?, raw_html = ?, word_count = ?,
                                     downloaded = 1, downloaded_at = ?
                                 WHERE id = ?
                                 """,
                                 (
                                     parsed_ch.title,
                                     cleaned_html,
+                                    parsed_ch.content_html,
                                     cleaned_words,
                                     utc_now_iso(),
                                     ch["id"],
@@ -861,16 +1047,40 @@ async def sync_book(
                         break
 
                     if idx < total_pending:
+                        if sync_progress.is_cancelled(book_id):
+                            was_cancelled = True
+                            break
                         jitter = random.uniform(0.8, 1.3)
                         await asyncio.sleep(delay_sec * jitter)
 
             # Rebuild EPUB if we downloaded new chapters OR no EPUB file exists on disk yet
             current_epub = book.get("epub_path") or ""
-            need_rebuild = downloaded_now > 0 or not current_epub or not Path(current_epub).is_file()
+            need_rebuild = downloaded_now > 0 or (
+                not was_cancelled and (not current_epub or not Path(current_epub).is_file())
+            )
             if need_rebuild:
                 sync_progress.set_progress(book_id, "building", 0, 0, "Building EPUB...")
                 built_path = rebuild_book_epub(book_id, db_path=db_path)
                 epub_built = built_path is not None
+
+            if was_cancelled:
+                with db_session(db_path) as conn:
+                    conn.execute(
+                        "UPDATE books SET status = 'idle', last_checked_at = ? WHERE id = ?",
+                        (utc_now_iso(), book_id),
+                    )
+                add_log(
+                    f"Sync cancelled for '{book['title']}' (saved {downloaded_now} chapter(s) downloaded so far).",
+                    level="warning",
+                    book_id=book_id,
+                    db_path=db_path,
+                )
+                return {
+                    "status": "cancelled",
+                    "book_id": book_id,
+                    "downloaded": downloaded_now,
+                    "epub_built": epub_built,
+                }
 
             if failed_chapters > 0:
                 raise RuntimeError(last_chapter_error or "Chapter download failed.")
@@ -882,10 +1092,19 @@ async def sync_book(
                 )
 
             if downloaded_now > 0:
+                ok_msg = f"'{book['title']}': downloaded {downloaded_now} new chapter(s) and updated EPUB."
                 add_log(
-                    f"'{book['title']}': downloaded {downloaded_now} new chapter(s) and updated EPUB.",
+                    ok_msg,
                     level="info",
                     book_id=book_id,
+                    db_path=db_path,
+                )
+                await send_notification(
+                    settings,
+                    event="new_chapters",
+                    title=f"New Chapters: {book['title']}",
+                    message=ok_msg,
+                    book=book,
                     db_path=db_path,
                 )
             elif epub_built:
@@ -967,6 +1186,14 @@ async def sync_book(
                     book_id=book_id,
                     db_path=db_path,
                 )
+                await send_notification(
+                    settings,
+                    event="error",
+                    title=f"Sync Failed: {book['title']}",
+                    message=f"Sync failed{stuck_label}: {err_msg} (diagnostic log: {dumped.name})",
+                    book=book,
+                    db_path=db_path,
+                )
 
             with db_session(db_path) as conn:
                 conn.execute(
@@ -988,20 +1215,182 @@ async def sync_book(
             }
         finally:
             sync_progress.clear(book_id)
+            sync_progress.clear_cancel(book_id)
 
 
-async def sync_all_books(only_auto_sync: bool = True, db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
+async def refetch_chapters(
+    book_id: int,
+    chapter_ids: List[int],
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Re-download specific chapter(s) for a book, update raw/cleaned HTML, and rebuild EPUB."""
+    if not chapter_ids:
+        return {"status": "ok", "refetched": 0, "failed": 0}
+
+    lock = sync_progress.get_lock(book_id)
+    if lock.locked():
+        return {"status": "already_running", "book_id": book_id}
+
+    sync_progress.clear_cancel(book_id)
+
+    async with lock:
+        with db_session(db_path) as conn:
+            book_row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+            if not book_row:
+                raise ValueError(f"Book {book_id} not found.")
+            book = dict(book_row)
+            placeholders = ",".join("?" for _ in chapter_ids)
+            ch_rows = conn.execute(
+                f"SELECT * FROM chapters WHERE book_id = ? AND id IN ({placeholders}) ORDER BY chapter_order ASC",
+                [book_id, *chapter_ids],
+            ).fetchall()
+            targets = [dict(r) for r in ch_rows]
+            if not targets:
+                return {"status": "ok", "refetched": 0, "failed": 0}
+            conn.execute("UPDATE books SET status = 'syncing' WHERE id = ?", (book_id,))
+
+        parser = registry.get_parser_for_url(book["source_url"])
+        if not parser:
+            with db_session(db_path) as conn:
+                conn.execute("UPDATE books SET status = 'idle' WHERE id = ?", (book_id,))
+            return {"status": "error", "error": f"No parser found for {book['source_url']}"}
+
+        settings = get_all_settings(db_path)
+        effective = get_effective_book_settings(book, settings)
+        headers = _build_headers(effective["user_agent"])
+        apply_flaresolverr_setting(settings)
+        delay_sec = max(0.2, int(effective.get("request_delay_ms", "1200")) / 1000.0)
+        parse_options = {
+            "remove_author_notes": _bool_opt(effective, "remove_author_notes", True),
+            "remove_watermarks": _bool_opt(effective, "remove_watermarks", True),
+        }
+        cleaner_options = _build_cleaner_options(effective)
+        parser_cfg = getattr(parser, "config", None)
+        if isinstance(parser_cfg, dict) and parser_cfg.get("watermark_terms"):
+            extra_terms = ", ".join(str(t) for t in parser_cfg["watermark_terms"] if str(t).strip())
+            existing_terms = cleaner_options.get("site_spam_terms", "")
+            cleaner_options["site_spam_terms"] = (
+                f"{existing_terms}\n{extra_terms}".strip() if existing_terms else extra_terms
+            )
+
+        refetched = 0
+        failed = 0
+        total = len(targets)
+
+        try:
+            async with httpx.AsyncClient(headers=headers, timeout=30.0) as client:
+                for idx, ch in enumerate(targets, start=1):
+                    if sync_progress.is_cancelled(book_id):
+                        break
+                    sync_progress.set_progress(
+                        book_id,
+                        "downloading",
+                        idx,
+                        total,
+                        f"Re-fetching ({idx}/{total}): {ch['title']}",
+                    )
+                    try:
+                        ch_status, ch_html = await fetch_html(client, ch["source_url"])
+                        parser.check_bot_protection(ch_html, ch_status)
+                        if ch_status >= 400:
+                            failed += 1
+                            add_log(
+                                f"Re-fetch failed for '{ch['title']}': HTTP {ch_status}",
+                                level="warning",
+                                book_id=book_id,
+                                db_path=db_path,
+                            )
+                            continue
+
+                        parsed_ch = parser.parse_chapter_page(
+                            ch_html,
+                            ch["source_url"],
+                            fallback_title=ch["title"],
+                            options=parse_options,
+                        )
+                        cleaned_html, cleaned_words = clean_chapter_html(
+                            parsed_ch.content_html,
+                            chapter_title=parsed_ch.title,
+                            options=cleaner_options,
+                        )
+                        with db_session(db_path) as conn:
+                            conn.execute(
+                                """
+                                UPDATE chapters
+                                SET title = ?, content_html = ?, raw_html = ?, word_count = ?,
+                                    downloaded = 1, removed_upstream = 0, downloaded_at = ?
+                                WHERE id = ?
+                                """,
+                                (
+                                    parsed_ch.title,
+                                    cleaned_html,
+                                    parsed_ch.content_html,
+                                    cleaned_words,
+                                    utc_now_iso(),
+                                    ch["id"],
+                                ),
+                            )
+                        refetched += 1
+                    except Exception as exc:
+                        failed += 1
+                        add_log(
+                            f"Re-fetch error on '{ch['title']}': {exc}",
+                            level="warning",
+                            book_id=book_id,
+                            db_path=db_path,
+                        )
+
+                    if idx < total and not sync_progress.is_cancelled(book_id):
+                        await asyncio.sleep(delay_sec * random.uniform(0.8, 1.2))
+
+            if refetched > 0:
+                sync_progress.set_progress(book_id, "building", 0, 0, "Rebuilding EPUB...")
+                rebuild_book_epub(book_id, db_path=db_path)
+                add_log(
+                    f"Re-fetched {refetched} chapter(s) for '{book['title']}' and rebuilt EPUB.",
+                    level="info",
+                    book_id=book_id,
+                    db_path=db_path,
+                )
+
+            with db_session(db_path) as conn:
+                conn.execute("UPDATE books SET status = 'idle' WHERE id = ?", (book_id,))
+
+            return {"status": "ok", "book_id": book_id, "refetched": refetched, "failed": failed}
+        finally:
+            sync_progress.clear(book_id)
+            sync_progress.clear_cancel(book_id)
+
+
+async def sync_all_books(
+    only_auto_sync: bool = True,
+    exclude_custom_schedule: bool = False,
+    db_path: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
+    sync_progress.reset_cancel_all()
     with db_session(db_path) as conn:
         if only_auto_sync:
-            rows = conn.execute(
-                "SELECT id FROM books WHERE auto_sync = 1 ORDER BY id ASC"
-            ).fetchall()
+            if exclude_custom_schedule:
+                rows = conn.execute(
+                    """
+                    SELECT id FROM books
+                    WHERE auto_sync = 1 AND completed = 0 AND (sync_time IS NULL OR sync_time = '')
+                    ORDER BY id ASC
+                    """
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id FROM books WHERE auto_sync = 1 AND completed = 0 ORDER BY id ASC"
+                ).fetchall()
         else:
-            rows = conn.execute("SELECT id FROM books ORDER BY id ASC").fetchall()
+            rows = conn.execute("SELECT id FROM books WHERE completed = 0 ORDER BY id ASC").fetchall()
         book_ids = [r["id"] for r in rows]
 
     results = []
     for bid in book_ids:
+        if sync_progress.is_cancel_all():
+            break
         res = await sync_book(bid, db_path=db_path)
         results.append(res)
+    sync_progress.reset_cancel_all()
     return results

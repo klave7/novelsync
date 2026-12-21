@@ -77,12 +77,15 @@ def resolve_epub_path(
     title: str,
     author: str,
     custom_filename: str = "",
+    volume_num: Optional[int] = None,
 ) -> Path:
     base = Path(output_dir)
     raw_name = (custom_filename or "").strip()
     if raw_name.lower().endswith(".epub"):
         raw_name = raw_name[:-5].strip()
     safe_filename = sanitize_filename(raw_name or title, "Untitled Book")
+    if volume_num is not None:
+        safe_filename = f"{safe_filename} - Vol {volume_num:02d}"
     safe_title = sanitize_filename(title, "Untitled Book")
     safe_author = sanitize_filename(author, "Unknown Author")
 
@@ -94,16 +97,17 @@ def resolve_epub_path(
     return base / f"{safe_filename}.epub"
 
 
-def build_epub(
+def _write_single_epub(
     book: Dict[str, Any],
     chapters: List[Dict[str, Any]],
     output_dir: str,
     layout: str = "flat",
     epub_options: Optional[Dict[str, Any]] = None,
+    volume_num: Optional[int] = None,
+    volume_total: Optional[int] = None,
 ) -> Path:
     """
-    Generate an EPUB from the book metadata and all included (downloaded & non-ignored) chapters.
-    Writes atomically to avoid leaving a partial file for BookOrbit to scan.
+    Generate a single EPUB (or one volume of a split EPUB) atomically.
     """
     opts = epub_options or {}
     custom_filename = str(opts.get("custom_filename") or "")
@@ -112,14 +116,25 @@ def build_epub(
     language = str(opts.get("epub_language") or "en").strip() or "en"
     custom_css = str(opts.get("custom_css") or "").strip()
 
+    display_title = (
+        f"{book['title']} — Vol. {volume_num}"
+        if volume_num is not None
+        else book["title"]
+    )
     target_path = resolve_epub_path(
-        output_dir, layout, book["title"], book["author"], custom_filename=custom_filename
+        output_dir,
+        layout,
+        book["title"],
+        book["author"],
+        custom_filename=custom_filename,
+        volume_num=volume_num,
     )
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
     ebook = epub.EpubBook()
-    ebook.set_identifier(f"novelorbit-{book['id']}-{book['source_url']}")
-    ebook.set_title(book["title"])
+    vol_suffix = f"-vol{volume_num}" if volume_num is not None else ""
+    ebook.set_identifier(f"novelorbit-{book['id']}{vol_suffix}-{book['source_url']}")
+    ebook.set_title(display_title)
     ebook.set_language(language)
     ebook.add_author(book["author"] or "Unknown")
 
@@ -169,9 +184,14 @@ def build_epub(
 
     # Book Info / Title Page
     if include_info_page:
-        esc_title = html.escape(book["title"])
+        esc_title = html.escape(display_title)
         esc_author = html.escape(book["author"] or "Unknown")
         esc_source = html.escape(book.get("source_url") or "")
+        vol_line = (
+            f"<p><strong>Volume:</strong> {volume_num} of {volume_total}</p>"
+            if volume_num is not None and volume_total is not None
+            else ""
+        )
         desc_paragraphs = "".join(
             f"<p>{html.escape(p.strip())}</p>"
             for p in (book.get("description") or "").split("\n")
@@ -194,6 +214,7 @@ def build_epub(
   <div class="book-meta-box">
     <h1>{esc_title}</h1>
     <p><strong>Author:</strong> {esc_author}</p>
+    {vol_line}
     {tags_html}
     <p><strong>Source:</strong> {esc_source}</p>
     <p><strong>Chapters Included:</strong> {len(chapters)}</p>
@@ -256,3 +277,61 @@ def build_epub(
     os.replace(str(tmp_path), str(target_path))
 
     return target_path
+
+
+def build_epubs(
+    book: Dict[str, Any],
+    chapters: List[Dict[str, Any]],
+    output_dir: str,
+    layout: str = "flat",
+    epub_options: Optional[Dict[str, Any]] = None,
+) -> List[Path]:
+    """
+    Generate one EPUB (or multiple volume EPUBs when split_every_n_chapters > 0).
+    Returns the list of generated EPUB paths.
+    """
+    opts = epub_options or {}
+    try:
+        split_n = int(opts.get("split_every_n_chapters") or 0)
+    except (ValueError, TypeError):
+        split_n = 0
+
+    if split_n > 0 and len(chapters) > split_n:
+        chunks = [chapters[i : i + split_n] for i in range(0, len(chapters), split_n)]
+        total_vols = len(chunks)
+        paths: List[Path] = []
+        for vol_idx, chunk in enumerate(chunks, start=1):
+            paths.append(
+                _write_single_epub(
+                    book,
+                    chunk,
+                    output_dir=output_dir,
+                    layout=layout,
+                    epub_options=opts,
+                    volume_num=vol_idx,
+                    volume_total=total_vols,
+                )
+            )
+        return paths
+
+    return [
+        _write_single_epub(
+            book,
+            chapters,
+            output_dir=output_dir,
+            layout=layout,
+            epub_options=opts,
+        )
+    ]
+
+
+def build_epub(
+    book: Dict[str, Any],
+    chapters: List[Dict[str, Any]],
+    output_dir: str,
+    layout: str = "flat",
+    epub_options: Optional[Dict[str, Any]] = None,
+) -> Path:
+    """Backwards-compatible wrapper returning the primary (first) EPUB path."""
+    paths = build_epubs(book, chapters, output_dir=output_dir, layout=layout, epub_options=epub_options)
+    return paths[0]

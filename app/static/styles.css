@@ -278,6 +278,27 @@ code {
   color: #fbbf24;
 }
 
+/* Library Toolbar */
+.library-toolbar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.preview-raw {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--bg);
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  color: #cbd5e1;
+}
+
 /* Book Grid */
 .book-grid {
   display: grid;

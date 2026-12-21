@@ -56,6 +56,9 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 cover_url TEXT NOT NULL DEFAULT '',
                 cover_path TEXT NOT NULL DEFAULT '',
                 auto_sync INTEGER NOT NULL DEFAULT 1,
+                sync_time TEXT NOT NULL DEFAULT '',
+                completed INTEGER NOT NULL DEFAULT 0,
+                metadata_locked INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'idle',
                 last_error TEXT NOT NULL DEFAULT '',
                 last_checked_at TEXT,
@@ -74,6 +77,7 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 title TEXT NOT NULL,
                 chapter_order INTEGER NOT NULL,
                 content_html TEXT NOT NULL DEFAULT '',
+                raw_html TEXT NOT NULL DEFAULT '',
                 word_count INTEGER NOT NULL DEFAULT 0,
                 downloaded INTEGER NOT NULL DEFAULT 0,
                 ignored INTEGER NOT NULL DEFAULT 0,
@@ -124,6 +128,27 @@ def init_db(db_path: Optional[Path] = None) -> None:
             conn.execute(
                 "ALTER TABLE books ADD COLUMN error_log_path TEXT NOT NULL DEFAULT ''"
             )
+        if "sync_time" not in cols:
+            conn.execute(
+                "ALTER TABLE books ADD COLUMN sync_time TEXT NOT NULL DEFAULT ''"
+            )
+        if "completed" not in cols:
+            conn.execute(
+                "ALTER TABLE books ADD COLUMN completed INTEGER NOT NULL DEFAULT 0"
+            )
+        if "metadata_locked" not in cols:
+            conn.execute(
+                "ALTER TABLE books ADD COLUMN metadata_locked INTEGER NOT NULL DEFAULT 0"
+            )
+
+        ch_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(chapters)").fetchall()
+        }
+        if "raw_html" not in ch_cols:
+            conn.execute(
+                "ALTER TABLE chapters ADD COLUMN raw_html TEXT NOT NULL DEFAULT ''"
+            )
 
         for key, value in DEFAULT_SETTINGS.items():
             conn.execute(
@@ -159,7 +184,17 @@ def get_effective_book_settings(
     for k, v in overrides.items():
         if v != "":
             merged[k] = v
-        elif k in ("custom_filename", "site_spam_terms", "custom_css", "custom_remove_selectors", "custom_regex_removals"):
+        elif k in (
+            "custom_filename",
+            "site_spam_terms",
+            "custom_css",
+            "custom_remove_selectors",
+            "custom_regex_removals",
+            "auto_ignore_patterns",
+            "chapter_range_start",
+            "chapter_range_end",
+            "split_every_n_chapters",
+        ):
             # Explicit empty string on text fields means use empty/none if overridden
             merged[k] = v
     return merged

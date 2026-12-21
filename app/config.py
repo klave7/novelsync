@@ -38,6 +38,29 @@ DEFAULT_SETTINGS = {
     "custom_remove_selectors": "",
     "custom_regex_removals": "",
     "auto_rebuild_on_ignore": "true",
+    "auto_ignore_enabled": "false",
+    "auto_ignore_patterns": (
+        "\\bannouncement\\b\n"
+        "\\bhiatus\\b\n"
+        "\\bpatreon\\b\n"
+        "\\bauthor('s)?\\s*note\\b\n"
+        "\\ba/n\\b\n"
+        "\\bstub(bed|bing)?\\b\n"
+        "\\bkindle\\s+unlimited\\b\n"
+        "\\bamazon\\s+(launch|release)\\b\n"
+        "\\bschedule\\s+(update|change)\\b\n"
+        "\\bdiscord\\b\n"
+        "\\bupdate\\s+notice\\b\n"
+        "\\bcover\\s+reveal\\b"
+    ),
+    "notify_enabled": "false",
+    "notify_type": "discord",  # discord | ntfy | gotify | pushover | generic
+    "notify_url": "",
+    "notify_token": "",
+    "notify_user_key": "",
+    "notify_on_new_chapters": "true",
+    "notify_on_stubbed": "true",
+    "notify_on_error": "true",
     "flaresolverr_url": FLARESOLVERR_URL,  # e.g. http://10.16.0.10:8191 (blank = direct requests)
     "user_agent": (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -65,6 +88,11 @@ BOOK_OVERRIDE_KEYS = {
     "custom_css",
     "custom_remove_selectors",
     "custom_regex_removals",
+    "auto_ignore_enabled",
+    "auto_ignore_patterns",
+    "chapter_range_start",
+    "chapter_range_end",
+    "split_every_n_chapters",
 }
 
 
