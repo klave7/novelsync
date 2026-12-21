@@ -1,5 +1,6 @@
 const state = {
   view: "library",
+  detailTab: "chapters",
   books: [],
   activeBookId: null,
   activeBook: null,
@@ -7,6 +8,7 @@ const state = {
   chapterFilter: "all",
   chapterSearch: "",
   selectedChapters: new Set(),
+  globalSettings: {},
   nextSyncAt: null,
   pollTimer: null,
 };
@@ -224,8 +226,9 @@ function renderLibrary() {
 
 // --- Book Detail & Chapter Manager ---
 
-async function openBookDetail(bookId) {
+async function openBookDetail(bookId, initialTab = "chapters") {
   state.activeBookId = bookId;
+  state.detailTab = initialTab;
   state.chapterFilter = "all";
   state.chapterSearch = "";
   state.selectedChapters.clear();
@@ -233,9 +236,26 @@ async function openBookDetail(bookId) {
   document.querySelectorAll("#chapterFilterPills .pill").forEach((p) => {
     p.classList.toggle("active", p.dataset.filter === "all");
   });
+  switchDetailTab(initialTab);
 
   switchView("detail");
   await refreshBookDetail();
+}
+
+function switchDetailTab(tabName) {
+  state.detailTab = tabName;
+  document.querySelectorAll("#detailSubTabs .detail-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.detailTab === tabName);
+  });
+  document
+    .getElementById("detailTab-chapters")
+    .classList.toggle("hidden", tabName !== "chapters");
+  document
+    .getElementById("detailTab-book-settings")
+    .classList.toggle("hidden", tabName !== "book-settings");
+  if (tabName === "book-settings" && state.activeBook) {
+    populateBookSettingsForm(state.activeBook);
+  }
 }
 
 async function refreshBookDetail() {
@@ -253,6 +273,9 @@ async function refreshBookDetail() {
     state.chapters = chapters;
     renderBookDetail();
     renderChaptersTable();
+    if (state.detailTab === "book-settings") {
+      populateBookSettingsForm(book);
+    }
     ensurePolling(book.status === "syncing" || Boolean(book.progress));
   } catch (err) {
     showToast(err.message, "error");
@@ -301,7 +324,7 @@ function renderBookDetail() {
       ${errorLine}
       <div class="detail-actions">
         <button class="btn btn-primary btn-sm" id="detailSyncBtn" ${b.status === "syncing" ? "disabled" : ""}>
-          ↻ Check for Updates
+          ${b.downloaded_chapters === 0 ? "↓ Download Chapters" : "↻ Check for Updates"}
         </button>
         <button class="btn btn-secondary btn-sm" id="detailRebuildBtn">
           ⚙ Rebuild EPUB
@@ -317,6 +340,16 @@ function renderBookDetail() {
       </div>
     </div>
   `;
+
+  // Update per-book override count badge
+  const overrideCount = Object.keys(b.book_settings || {}).length;
+  const ovBadge = document.getElementById("bookOverrideCountBadge");
+  if (overrideCount > 0) {
+    ovBadge.textContent = `${overrideCount} custom`;
+    ovBadge.classList.remove("hidden");
+  } else {
+    ovBadge.classList.add("hidden");
+  }
 
   // Progress banner
   const banner = document.getElementById("detailProgressBanner");
@@ -467,22 +500,96 @@ async function loadLogs() {
   }
 }
 
+function populateBookSettingsForm(book) {
+  const ov = book.book_settings || {};
+  const eff = book.effective_settings || {};
+
+  document.getElementById("bs_title").value = book.title || "";
+  document.getElementById("bs_author").value = book.author || "";
+  document.getElementById("bs_tags").value = book.tags || "";
+  document.getElementById("bs_description").value = book.description || "";
+  document.getElementById("bs_custom_filename").value = ov.custom_filename || "";
+  document.getElementById("bs_output_layout").value = ov.output_layout || "";
+  document.getElementById("bs_epub_language").value = ov.epub_language || "";
+  document.getElementById("bs_request_delay_ms").value = ov.request_delay_ms || "";
+  document.getElementById("bs_custom_css").value = ov.custom_css || "";
+  document.getElementById("bs_site_spam_terms").value = ov.site_spam_terms || "";
+  document.getElementById("bs_custom_remove_selectors").value = ov.custom_remove_selectors || "";
+  document.getElementById("bs_custom_regex_removals").value = ov.custom_regex_removals || "";
+
+  // Tri-state boolean selects: show what Global is currently set to
+  document.querySelectorAll("#bookSettingsForm select[data-tri-key]").forEach((sel) => {
+    const key = sel.dataset.triKey;
+    const globalVal = state.globalSettings[key] ?? eff[key] ?? "false";
+    const globalLabel = String(globalVal).toLowerCase() === "true" ? "On" : "Off";
+    if (sel.options[0]) {
+      sel.options[0].textContent = `Inherit Global (${globalLabel})`;
+    }
+    sel.value = key in ov ? ov[key] : "";
+  });
+}
+
+function collectBookSettingsPayload() {
+  const bookSettings = {};
+  const setOrInherit = (key, rawVal) => {
+    const val = (rawVal || "").trim();
+    bookSettings[key] = val === "" ? null : val;
+  };
+
+  setOrInherit("custom_filename", document.getElementById("bs_custom_filename").value);
+  setOrInherit("output_layout", document.getElementById("bs_output_layout").value);
+  setOrInherit("epub_language", document.getElementById("bs_epub_language").value);
+  setOrInherit("request_delay_ms", document.getElementById("bs_request_delay_ms").value);
+  setOrInherit("custom_css", document.getElementById("bs_custom_css").value);
+  setOrInherit("site_spam_terms", document.getElementById("bs_site_spam_terms").value);
+  setOrInherit("custom_remove_selectors", document.getElementById("bs_custom_remove_selectors").value);
+  setOrInherit("custom_regex_removals", document.getElementById("bs_custom_regex_removals").value);
+
+  document.querySelectorAll("#bookSettingsForm select[data-tri-key]").forEach((sel) => {
+    setOrInherit(sel.dataset.triKey, sel.value);
+  });
+
+  return {
+    title: document.getElementById("bs_title").value.trim(),
+    author: document.getElementById("bs_author").value.trim(),
+    tags: document.getElementById("bs_tags").value.trim(),
+    description: document.getElementById("bs_description").value,
+    book_settings: bookSettings,
+  };
+}
+
 // --- Settings ---
 
 async function loadSettings() {
   try {
     const data = await api("/api/settings");
     const s = data.settings;
+    state.globalSettings = s;
     document.getElementById("set_output_dir").value = s.output_dir || "";
     document.getElementById("set_output_layout").value = s.output_layout || "flat";
     document.getElementById("set_auto_rebuild_on_ignore").checked =
       s.auto_rebuild_on_ignore === "true";
+    document.getElementById("set_download_on_add").checked = s.download_on_add === "true";
+    document.getElementById("set_epub_language").value = s.epub_language || "en";
+    document.getElementById("set_include_info_page").checked = s.include_info_page !== "false";
+    document.getElementById("set_include_cover").checked = s.include_cover !== "false";
     document.getElementById("set_sync_enabled").checked = s.sync_enabled === "true";
     document.getElementById("set_sync_time").value = s.sync_time || "04:00";
     document.getElementById("set_request_delay_ms").value = s.request_delay_ms || "1200";
     document.getElementById("set_remove_author_notes").checked =
       s.remove_author_notes === "true";
     document.getElementById("set_remove_watermarks").checked = s.remove_watermarks === "true";
+    document.getElementById("set_remove_site_spam").checked = s.remove_site_spam !== "false";
+    document.getElementById("set_remove_hyperlinks").checked = s.remove_hyperlinks === "true";
+    document.getElementById("set_remove_empty_paragraphs").checked =
+      s.remove_empty_paragraphs !== "false";
+    document.getElementById("set_remove_duplicate_chapter_title").checked =
+      s.remove_duplicate_chapter_title !== "false";
+    document.getElementById("set_skip_images").checked = s.skip_images === "true";
+    document.getElementById("set_site_spam_terms").value = s.site_spam_terms || "";
+    document.getElementById("set_custom_remove_selectors").value = s.custom_remove_selectors || "";
+    document.getElementById("set_custom_regex_removals").value = s.custom_regex_removals || "";
+    document.getElementById("set_custom_css").value = s.custom_css || "";
     document.getElementById("set_flaresolverr_url").value = s.flaresolverr_url || "";
     document.getElementById("set_user_agent").value = s.user_agent || "";
     document.getElementById("settingsNextSync").textContent = data.next_sync_at
@@ -551,6 +658,8 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("openAddBookBtn").onclick = () => {
     addBookError.textContent = "";
     document.getElementById("bookUrlInput").value = "";
+    document.getElementById("bookDownloadNowInput").checked =
+      state.globalSettings.download_on_add === "true";
     openModal("addBookModal");
     setTimeout(() => document.getElementById("bookUrlInput").focus(), 50);
   };
@@ -562,6 +671,8 @@ document.addEventListener("DOMContentLoaded", () => {
     addBookError.textContent = "";
     document.getElementById("bookUrlInput").value =
       "https://www.royalroad.com/fiction/63759/super-supportive";
+    document.getElementById("bookDownloadNowInput").checked =
+      state.globalSettings.download_on_add === "true";
     openModal("addBookModal");
   };
 
@@ -590,17 +701,23 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.disabled = true;
     btn.textContent = "Fetching book...";
     try {
+      const downloadNow = document.getElementById("bookDownloadNowInput").checked;
       const book = await api("/api/books", {
         method: "POST",
         body: JSON.stringify({
           url: document.getElementById("bookUrlInput").value.trim(),
           auto_sync: document.getElementById("bookAutoSyncInput").checked,
-          download_now: document.getElementById("bookDownloadNowInput").checked,
+          download_now: downloadNow,
         }),
       });
       closeModal("addBookModal");
-      showToast(`Added "${book.title}"!`, "success");
-      openBookDetail(book.id);
+      showToast(
+        downloadNow
+          ? `Added "${book.title}" and started downloading!`
+          : `Added "${book.title}" — review Book Settings or Chapters, then click Download Chapters.`,
+        "success"
+      );
+      openBookDetail(book.id, downloadNow ? "chapters" : "book-settings");
     } catch (err) {
       addBookError.textContent = err.message;
     } finally {
@@ -629,8 +746,63 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
-  // Detail navigation & chapter filters
+  // Detail navigation, sub-tabs & chapter filters
   document.getElementById("backToLibraryBtn").onclick = () => switchView("library");
+
+  document.querySelectorAll("#detailSubTabs .detail-tab").forEach((btn) => {
+    btn.onclick = () => switchDetailTab(btn.dataset.detailTab);
+  });
+
+  // Per-Book Settings Form
+  document.getElementById("bookSettingsForm").onsubmit = async (e) => {
+    e.preventDefault();
+    if (!state.activeBookId) return;
+    try {
+      await api(`/api/books/${state.activeBookId}`, {
+        method: "PATCH",
+        body: JSON.stringify(collectBookSettingsPayload()),
+      });
+      showToast("Book settings saved!", "success");
+      await refreshBookDetail();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  document.getElementById("saveAndRecleanBtn").onclick = async () => {
+    if (!state.activeBookId) return;
+    try {
+      await api(`/api/books/${state.activeBookId}`, {
+        method: "PATCH",
+        body: JSON.stringify(collectBookSettingsPayload()),
+      });
+      const res = await api(`/api/books/${state.activeBookId}/rebuild?reclean=true`, {
+        method: "POST",
+      });
+      showToast(`Saved, re-cleaned chapters & rebuilt EPUB: ${res.epub_path}`, "success");
+      await refreshBookDetail();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  document.getElementById("resetBookOverridesBtn").onclick = async () => {
+    if (!state.activeBookId || !state.activeBook) return;
+    const clearAll = {};
+    Object.keys(state.activeBook.book_settings || {}).forEach((k) => {
+      clearAll[k] = null;
+    });
+    try {
+      await api(`/api/books/${state.activeBookId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ book_settings: clearAll }),
+      });
+      showToast("Per-book overrides reset to Global defaults.", "info");
+      await refreshBookDetail();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
 
   document.querySelectorAll("#chapterFilterPills .pill").forEach((pill) => {
     pill.onclick = () => {
@@ -771,6 +943,32 @@ document.addEventListener("DOMContentLoaded", () => {
   // Logs refresh
   document.getElementById("refreshLogsBtn").onclick = loadLogs;
 
+  // Live Obfuscated Spam Cleaner Tester
+  document.getElementById("runCleanerTestBtn").onclick = async () => {
+    const sample = document.getElementById("cleanerTestInput").value;
+    const outEl = document.getElementById("cleanerTestResult");
+    if (!sample.trim()) {
+      outEl.classList.add("hidden");
+      return;
+    }
+    try {
+      const res = await api("/api/tools/test-cleaner", {
+        method: "POST",
+        body: JSON.stringify({
+          sample_text: sample,
+          site_spam_terms: document.getElementById("set_site_spam_terms").value,
+          custom_regex_removals: document.getElementById("set_custom_regex_removals").value,
+        }),
+      });
+      outEl.classList.remove("hidden");
+      outEl.innerHTML = res.cleaned_html
+        ? `<strong>Cleaned output:</strong><div style="margin-top:6px;">${res.cleaned_html}</div>`
+        : `<strong>Cleaned output:</strong> <em>(Entire watermark block removed!)</em>`;
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
   // Settings form
   document.getElementById("settingsForm").onsubmit = async (e) => {
     e.preventDefault();
@@ -780,11 +978,28 @@ document.addEventListener("DOMContentLoaded", () => {
       auto_rebuild_on_ignore: String(
         document.getElementById("set_auto_rebuild_on_ignore").checked
       ),
+      download_on_add: String(document.getElementById("set_download_on_add").checked),
+      epub_language: document.getElementById("set_epub_language").value.trim() || "en",
+      include_info_page: String(document.getElementById("set_include_info_page").checked),
+      include_cover: String(document.getElementById("set_include_cover").checked),
       sync_enabled: String(document.getElementById("set_sync_enabled").checked),
       sync_time: document.getElementById("set_sync_time").value || "04:00",
       request_delay_ms: document.getElementById("set_request_delay_ms").value || "1200",
       remove_author_notes: String(document.getElementById("set_remove_author_notes").checked),
       remove_watermarks: String(document.getElementById("set_remove_watermarks").checked),
+      remove_site_spam: String(document.getElementById("set_remove_site_spam").checked),
+      remove_hyperlinks: String(document.getElementById("set_remove_hyperlinks").checked),
+      remove_empty_paragraphs: String(
+        document.getElementById("set_remove_empty_paragraphs").checked
+      ),
+      remove_duplicate_chapter_title: String(
+        document.getElementById("set_remove_duplicate_chapter_title").checked
+      ),
+      skip_images: String(document.getElementById("set_skip_images").checked),
+      site_spam_terms: document.getElementById("set_site_spam_terms").value,
+      custom_remove_selectors: document.getElementById("set_custom_remove_selectors").value.trim(),
+      custom_regex_removals: document.getElementById("set_custom_regex_removals").value,
+      custom_css: document.getElementById("set_custom_css").value,
       flaresolverr_url: document.getElementById("set_flaresolverr_url").value.trim(),
       user_agent: document.getElementById("set_user_agent").value.trim(),
     };
@@ -793,6 +1008,7 @@ document.addEventListener("DOMContentLoaded", () => {
         method: "PUT",
         body: JSON.stringify({ settings: payload }),
       });
+      state.globalSettings = res.settings;
       document.getElementById("settingsNextSync").textContent = res.next_sync_at
         ? formatDate(res.next_sync_at)
         : "Disabled";
@@ -801,6 +1017,13 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast(err.message, "error");
     }
   };
+
+  // Preload global settings in background so Add Book & Book Settings know global defaults
+  api("/api/settings")
+    .then((d) => {
+      state.globalSettings = d.settings || {};
+    })
+    .catch(() => {});
 
   loadLibrary();
 });

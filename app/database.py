@@ -1,10 +1,11 @@
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from app.config import DB_PATH, DEFAULT_SETTINGS, ensure_dirs
+from app.config import BOOK_OVERRIDE_KEYS, DB_PATH, DEFAULT_SETTINGS, ensure_dirs
 
 
 def utc_now_iso() -> str:
@@ -60,6 +61,7 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 last_checked_at TEXT,
                 last_updated_at TEXT,
                 epub_path TEXT NOT NULL DEFAULT '',
+                settings_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL
             );
 
@@ -99,11 +101,54 @@ def init_db(db_path: Optional[Path] = None) -> None:
             """
         )
 
+        # Idempotent migration for existing databases created before settings_json existed
+        cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(books)").fetchall()
+        }
+        if "settings_json" not in cols:
+            conn.execute(
+                "ALTER TABLE books ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'"
+            )
+
         for key, value in DEFAULT_SETTINGS.items():
             conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                 (key, value),
             )
+
+
+def parse_book_overrides(settings_json: Optional[str]) -> Dict[str, str]:
+    if not settings_json:
+        return {}
+    try:
+        data = json.loads(settings_json)
+        if isinstance(data, dict):
+            return {
+                k: str(v)
+                for k, v in data.items()
+                if k in BOOK_OVERRIDE_KEYS and v is not None
+            }
+    except (json.JSONDecodeError, TypeError):
+        pass
+    return {}
+
+
+def get_effective_book_settings(
+    book: Dict[str, Any],
+    global_settings: Optional[Dict[str, str]] = None,
+    db_path: Optional[Path] = None,
+) -> Dict[str, str]:
+    """Merge global settings with per-book overrides from books.settings_json."""
+    merged = dict(global_settings if global_settings is not None else get_all_settings(db_path))
+    overrides = parse_book_overrides(book.get("settings_json"))
+    for k, v in overrides.items():
+        if v != "":
+            merged[k] = v
+        elif k in ("custom_filename", "site_spam_terms", "custom_css", "custom_remove_selectors", "custom_regex_removals"):
+            # Explicit empty string on text fields means use empty/none if overridden
+            merged[k] = v
+    return merged
 
 
 def get_all_settings(db_path: Optional[Path] = None) -> Dict[str, str]:

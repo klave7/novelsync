@@ -314,6 +314,119 @@ def test_fastapi_endpoints_smoke(tmp_path: Path, monkeypatch):
         assert r.status_code == 200
         assert "next_sync_at" in r.json()
 
+        r = client.post(
+            "/api/tools/test-cleaner",
+            json={
+                "sample_text": "He stepped forward (ｎ.о.ｖ.е.ｌ.с.о.о.ｌ.с.о.ｍ) into the night.\nRead more at n\u200bo\u200bv\u200be\u200bl\u200bc\u200bo\u200bo\u200bl.com!",
+                "site_spam_terms": "",
+            },
+        )
+        assert r.status_code == 200
+        cleaned = r.json()["cleaned_html"]
+        assert "He stepped forward" in cleaned
+        assert "into the night." in cleaned
+        assert "Read more" not in cleaned
+        assert "novelcool" not in cleaned.lower()
+
+
+def test_obfuscated_site_spam_cleaner():
+    from app.cleaner import clean_chapter_html
+
+    html_in = """
+    <h2>Chapter 5: The Duel</h2>
+    <p>Alden drew his breath carefully.</p>
+    <p>Visit ｎｏｖｅｌｃｏｏｌ．ｃｏｍ for the best novel reading experience!</p>
+    <p>The knight raised his blade (n.o.v.e.l.c.o.o.l.c.o.m) and charged forward.</p>
+    <p>She whispered quietly, "<span>n</span><span>\u200bo</span><span>v</span><span>е</span><span>l</span><span>c</span><span>0</span><span>0</span><span>l</span>" before vanishing.</p>
+    <p>Read latest chapters at c\u0443b\u0435rn\u043ev\u0435ls.net!</p>
+    <p>Click <a href="https://example.com">this spell</a> to see.</p>
+    <p><img src="https://example.com/pic.png" /></p>
+    <p>&nbsp;</p>
+    <div class="ad-banner">Buy coins now!</div>
+    """
+
+    cleaned, wc = clean_chapter_html(
+        html_in,
+        chapter_title="Chapter 5: The Duel",
+        options={
+            "remove_site_spam": True,
+            "site_spam_terms": "cybernovels.net",
+            "remove_hyperlinks": True,
+            "remove_empty_paragraphs": True,
+            "remove_duplicate_chapter_title": True,
+            "skip_images": True,
+            "custom_remove_selectors": ".ad-banner",
+        },
+    )
+
+    assert "Chapter 5: The Duel" not in cleaned  # duplicate title stripped
+    assert "Alden drew his breath carefully." in cleaned
+    assert "The knight raised his blade" in cleaned
+    assert "and charged forward." in cleaned
+    assert "n.o.v.e.l.c.o.o.l" not in cleaned
+    assert "best novel reading experience" not in cleaned
+    assert "c00l" not in cleaned
+    assert "cybernovels" not in cleaned.lower()
+    assert "Buy coins now!" not in cleaned
+    assert "<a " not in cleaned
+    assert "this spell" in cleaned  # link text preserved
+    assert "<img" not in cleaned  # images skipped
+    assert "&nbsp;" not in cleaned
+    assert wc > 10
+
+
+def test_per_book_settings_and_reclean_rebuild(tmp_path: Path):
+    import json
+    from app.models import AddBookRequest
+
+    # Default AddBookRequest should NOT download immediately
+    req = AddBookRequest(url=SAMPLE_BOOK_URL)
+    assert req.download_now is False
+
+    db_path = tmp_path / "perbook.db"
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    init_db(db_path)
+    update_settings({"output_dir": str(out_dir), "output_layout": "flat"}, db_path)
+
+    overrides = {
+        "custom_filename": "Super Supportive Custom",
+        "include_info_page": "false",
+        "custom_css": "p { text-indent: 1.5em; }",
+        "site_spam_terms": "mybadsite.org",
+    }
+    with db_session(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, settings_json, created_at)
+            VALUES (?, 'RoyalRoad', 'Super Supportive', 'Sleyca', ?, '2026-01-01T00:00:00Z')
+            """,
+            (SAMPLE_BOOK_URL, json.dumps(overrides)),
+        )
+        book_id = cur.lastrowid
+        conn.execute(
+            """
+            INSERT INTO chapters (book_id, remote_id, source_url, title, chapter_order, content_html, word_count, downloaded, created_at)
+            VALUES (?, '1', ?, 'Ch 1', 1, '<p>Real prose.</p><p>Read at m.y.b.a.d.s.i.t.e.o.r.g</p>', 10, 1, '2026-01-01T00:00:00Z')
+            """,
+            (book_id, f"{SAMPLE_BOOK_URL}/chapter/1"),
+        )
+
+    epub_path = rebuild_book_epub(book_id, db_path=db_path, reclean=True)
+    assert epub_path == out_dir / "Super Supportive Custom.epub"
+    assert epub_path.is_file()
+
+    with zipfile.ZipFile(epub_path, "r") as zf:
+        names = zf.namelist()
+        assert not any("info.xhtml" in n for n in names)
+        css_name = next(n for n in names if n.endswith("main.css"))
+        assert "text-indent: 1.5em;" in zf.read(css_name).decode("utf-8")
+        ch_name = next(n for n in names if "chap_00001.xhtml" in n)
+        ch_text = zf.read(ch_name).decode("utf-8")
+        assert "Real prose." in ch_text
+        assert "m.y.b.a.d.s.i.t.e" not in ch_text
+
+
 
 
 def test_fetch_html_uses_flaresolverr_when_configured(monkeypatch):

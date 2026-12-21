@@ -14,12 +14,25 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_SETTINGS = {
     "output_dir": DEFAULT_OUTPUT_DIR,
     "output_layout": "flat",  # flat | book_folder | author_book_folder
+    "download_on_add": "false",  # false = add book & inspect settings before downloading
     "sync_enabled": "true",
     "sync_time": "04:00",  # HH:MM 24-hour format
     "request_delay_ms": "1200",  # polite delay between chapter fetches
     "remove_author_notes": "true",
     "remove_watermarks": "true",
+    "remove_site_spam": "true",
+    "site_spam_terms": "",  # extra newline/comma-separated site names to detect & strip
+    "remove_hyperlinks": "false",
+    "remove_empty_paragraphs": "true",
+    "remove_duplicate_chapter_title": "true",
+    "skip_images": "false",
     "embed_chapter_images": "false",
+    "include_info_page": "true",
+    "include_cover": "true",
+    "epub_language": "en",
+    "custom_css": "",
+    "custom_remove_selectors": "",
+    "custom_regex_removals": "",
     "auto_rebuild_on_ignore": "true",
     "flaresolverr_url": FLARESOLVERR_URL,  # e.g. http://10.16.0.10:8191 (blank = direct requests)
     "user_agent": (
@@ -27,6 +40,27 @@ DEFAULT_SETTINGS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/131.0.0.0 Safari/537.36"
     ),
+}
+
+# Settings that can be overridden per-book in books.settings_json
+BOOK_OVERRIDE_KEYS = {
+    "output_layout",
+    "custom_filename",
+    "request_delay_ms",
+    "remove_author_notes",
+    "remove_watermarks",
+    "remove_site_spam",
+    "site_spam_terms",
+    "remove_hyperlinks",
+    "remove_empty_paragraphs",
+    "remove_duplicate_chapter_title",
+    "skip_images",
+    "include_info_page",
+    "include_cover",
+    "epub_language",
+    "custom_css",
+    "custom_remove_selectors",
+    "custom_regex_removals",
 }
 
 

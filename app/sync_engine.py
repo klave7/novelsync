@@ -6,11 +6,13 @@ from urllib.parse import urlparse
 
 import httpx
 
+from app.cleaner import clean_chapter_html
 from app.config import COVERS_DIR, FLARESOLVERR_TIMEOUT_MS, FLARESOLVERR_URL
 from app.database import (
     add_log,
     db_session,
     get_all_settings,
+    get_effective_book_settings,
     utc_now_iso,
 )
 from app.epub_builder import build_epub
@@ -270,17 +272,41 @@ def merge_remote_chapters(
     }
 
 
-def rebuild_book_epub(book_id: int, db_path: Optional[Path] = None) -> Optional[Path]:
+def _bool_opt(settings: Dict[str, str], key: str, default: bool = False) -> bool:
+    val = settings.get(key)
+    if val is None or val == "":
+        return default
+    return str(val).lower() == "true"
+
+
+def _build_cleaner_options(effective: Dict[str, str]) -> Dict[str, Any]:
+    return {
+        "remove_site_spam": _bool_opt(effective, "remove_site_spam", True),
+        "site_spam_terms": effective.get("site_spam_terms", ""),
+        "remove_hyperlinks": _bool_opt(effective, "remove_hyperlinks", False),
+        "remove_empty_paragraphs": _bool_opt(effective, "remove_empty_paragraphs", True),
+        "remove_duplicate_chapter_title": _bool_opt(effective, "remove_duplicate_chapter_title", True),
+        "skip_images": _bool_opt(effective, "skip_images", False),
+        "custom_remove_selectors": effective.get("custom_remove_selectors", ""),
+        "custom_regex_removals": effective.get("custom_regex_removals", ""),
+    }
+
+
+def rebuild_book_epub(
+    book_id: int,
+    db_path: Optional[Path] = None,
+    reclean: bool = False,
+) -> Optional[Path]:
     """Rebuild the EPUB for a book from all downloaded, non-ignored chapters."""
-    settings = get_all_settings(db_path)
-    output_dir = settings["output_dir"]
-    layout = settings["output_layout"]
+    global_settings = get_all_settings(db_path)
 
     with db_session(db_path) as conn:
         book_row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
         if not book_row:
             return None
         book = dict(book_row)
+        effective = get_effective_book_settings(book, global_settings)
+
         chapter_rows = conn.execute(
             """
             SELECT * FROM chapters
@@ -291,10 +317,41 @@ def rebuild_book_epub(book_id: int, db_path: Optional[Path] = None) -> Optional[
         ).fetchall()
         chapters = [dict(r) for r in chapter_rows]
 
+        if reclean and chapters:
+            cleaner_opts = _build_cleaner_options(effective)
+            for ch in chapters:
+                cleaned_html, wc = clean_chapter_html(
+                    ch.get("content_html") or "",
+                    chapter_title=ch.get("title") or "",
+                    options=cleaner_opts,
+                )
+                ch["content_html"] = cleaned_html
+                ch["word_count"] = wc
+                conn.execute(
+                    "UPDATE chapters SET content_html = ?, word_count = ? WHERE id = ?",
+                    (cleaned_html, wc, ch["id"]),
+                )
+
     if not chapters:
         return None
 
-    epub_path = build_epub(book, chapters, output_dir=output_dir, layout=layout)
+    output_dir = effective["output_dir"]
+    layout = effective.get("output_layout", "flat")
+    epub_options = {
+        "custom_filename": effective.get("custom_filename", ""),
+        "include_info_page": _bool_opt(effective, "include_info_page", True),
+        "include_cover": _bool_opt(effective, "include_cover", True),
+        "epub_language": effective.get("epub_language", "en"),
+        "custom_css": effective.get("custom_css", ""),
+    }
+
+    epub_path = build_epub(
+        book,
+        chapters,
+        output_dir=output_dir,
+        layout=layout,
+        epub_options=epub_options,
+    )
 
     with db_session(db_path) as conn:
         conn.execute(
@@ -423,13 +480,15 @@ async def sync_book(
             return {"status": "error", "error": err}
 
         settings = get_all_settings(db_path)
-        headers = _build_headers(settings["user_agent"])
+        effective = get_effective_book_settings(book, settings)
+        headers = _build_headers(effective["user_agent"])
         apply_flaresolverr_setting(settings)
-        delay_sec = max(0.2, int(settings.get("request_delay_ms", "1200")) / 1000.0)
+        delay_sec = max(0.2, int(effective.get("request_delay_ms", "1200")) / 1000.0)
         parse_options = {
-            "remove_author_notes": settings.get("remove_author_notes", "true").lower() == "true",
-            "remove_watermarks": settings.get("remove_watermarks", "true").lower() == "true",
+            "remove_author_notes": _bool_opt(effective, "remove_author_notes", True),
+            "remove_watermarks": _bool_opt(effective, "remove_watermarks", True),
         }
+        cleaner_options = _build_cleaner_options(effective)
 
         downloaded_now = 0
         failed_chapters = 0
@@ -541,6 +600,11 @@ async def sync_book(
                             fallback_title=ch["title"],
                             options=parse_options,
                         )
+                        cleaned_html, cleaned_words = clean_chapter_html(
+                            parsed_ch.content_html,
+                            chapter_title=parsed_ch.title,
+                            options=cleaner_options,
+                        )
                         with db_session(db_path) as conn:
                             conn.execute(
                                 """
@@ -551,8 +615,8 @@ async def sync_book(
                                 """,
                                 (
                                     parsed_ch.title,
-                                    parsed_ch.content_html,
-                                    parsed_ch.word_count,
+                                    cleaned_html,
+                                    cleaned_words,
                                     utc_now_iso(),
                                     ch["id"],
                                 ),

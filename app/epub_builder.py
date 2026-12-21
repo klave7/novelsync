@@ -76,17 +76,22 @@ def resolve_epub_path(
     layout: str,
     title: str,
     author: str,
+    custom_filename: str = "",
 ) -> Path:
     base = Path(output_dir)
+    raw_name = (custom_filename or "").strip()
+    if raw_name.lower().endswith(".epub"):
+        raw_name = raw_name[:-5].strip()
+    safe_filename = sanitize_filename(raw_name or title, "Untitled Book")
     safe_title = sanitize_filename(title, "Untitled Book")
     safe_author = sanitize_filename(author, "Unknown Author")
 
     if layout == "author_book_folder":
-        return base / safe_author / safe_title / f"{safe_title}.epub"
+        return base / safe_author / safe_title / f"{safe_filename}.epub"
     if layout == "book_folder":
-        return base / safe_title / f"{safe_title}.epub"
+        return base / safe_title / f"{safe_filename}.epub"
     # Default: flat
-    return base / f"{safe_title}.epub"
+    return base / f"{safe_filename}.epub"
 
 
 def build_epub(
@@ -94,18 +99,28 @@ def build_epub(
     chapters: List[Dict[str, Any]],
     output_dir: str,
     layout: str = "flat",
+    epub_options: Optional[Dict[str, Any]] = None,
 ) -> Path:
     """
     Generate an EPUB from the book metadata and all included (downloaded & non-ignored) chapters.
     Writes atomically to avoid leaving a partial file for BookOrbit to scan.
     """
-    target_path = resolve_epub_path(output_dir, layout, book["title"], book["author"])
+    opts = epub_options or {}
+    custom_filename = str(opts.get("custom_filename") or "")
+    include_info_page = bool(opts.get("include_info_page", True))
+    include_cover = bool(opts.get("include_cover", True))
+    language = str(opts.get("epub_language") or "en").strip() or "en"
+    custom_css = str(opts.get("custom_css") or "").strip()
+
+    target_path = resolve_epub_path(
+        output_dir, layout, book["title"], book["author"], custom_filename=custom_filename
+    )
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
     ebook = epub.EpubBook()
     ebook.set_identifier(f"novelorbit-{book['id']}-{book['source_url']}")
     ebook.set_title(book["title"])
-    ebook.set_language("en")
+    ebook.set_language(language)
     ebook.add_author(book["author"] or "Unknown")
 
     if book.get("description"):
@@ -119,18 +134,19 @@ def build_epub(
         ebook.add_metadata("DC", "subject", tag)
 
     # Stylesheet
+    full_css = EPUB_CSS + (f"\n/* Custom CSS */\n{custom_css}\n" if custom_css else "")
     css_item = epub.EpubItem(
         uid="style_main",
         file_name="style/main.css",
         media_type="text/css",
-        content=EPUB_CSS.encode("utf-8"),
+        content=full_css.encode("utf-8"),
     )
     ebook.add_item(css_item)
 
     # Cover image
     cover_path_str = book.get("cover_path") or ""
     has_cover = False
-    if cover_path_str and Path(cover_path_str).is_file():
+    if include_cover and cover_path_str and Path(cover_path_str).is_file():
         cover_file = Path(cover_path_str)
         ext = cover_file.suffix.lower() or ".jpg"
         if ext not in (".jpg", ".jpeg", ".png", ".webp"):
@@ -148,22 +164,26 @@ def build_epub(
             except OSError:
                 pass
 
-    # Book Info / Title Page
-    esc_title = html.escape(book["title"])
-    esc_author = html.escape(book["author"] or "Unknown")
-    esc_source = html.escape(book.get("source_url") or "")
-    desc_paragraphs = "".join(
-        f"<p>{html.escape(p.strip())}</p>"
-        for p in (book.get("description") or "").split("\n")
-        if p.strip()
-    )
-    tags_html = (
-        f'<p class="book-meta-tags"><strong>Tags:</strong> {html.escape(", ".join(tags))}</p>'
-        if tags
-        else ""
-    )
+    spine: List[Any] = ["cover", "nav"] if has_cover else ["nav"]
+    toc_entries: List[Any] = []
 
-    info_html = f"""<?xml version="1.0" encoding="utf-8"?>
+    # Book Info / Title Page
+    if include_info_page:
+        esc_title = html.escape(book["title"])
+        esc_author = html.escape(book["author"] or "Unknown")
+        esc_source = html.escape(book.get("source_url") or "")
+        desc_paragraphs = "".join(
+            f"<p>{html.escape(p.strip())}</p>"
+            for p in (book.get("description") or "").split("\n")
+            if p.strip()
+        )
+        tags_html = (
+            f'<p class="book-meta-tags"><strong>Tags:</strong> {html.escape(", ".join(tags))}</p>'
+            if tags
+            else ""
+        )
+
+        info_html = f"""<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head>
@@ -183,21 +203,16 @@ def build_epub(
 </body>
 </html>
 """
-    info_page = epub.EpubHtml(
-        title="Information",
-        file_name="info.xhtml",
-        lang="en",
-    )
-    info_page.content = info_html.encode("utf-8")
-    info_page.add_item(css_item)
-    ebook.add_item(info_page)
-
-    # Chapters
-    spine: List[Any] = ["nav", info_page]
-    if has_cover:
-        spine = ["cover", "nav", info_page]
-
-    toc_entries: List[Any] = [info_page]
+        info_page = epub.EpubHtml(
+            title="Information",
+            file_name="info.xhtml",
+            lang=language,
+        )
+        info_page.content = info_html.encode("utf-8")
+        info_page.add_item(css_item)
+        ebook.add_item(info_page)
+        spine.append(info_page)
+        toc_entries.append(info_page)
 
     for idx, ch in enumerate(chapters, start=1):
         ch_title = ch["title"] or f"Chapter {idx}"
@@ -222,7 +237,7 @@ def build_epub(
         epub_ch = epub.EpubHtml(
             title=ch_title,
             file_name=f"chap_{idx:05d}.xhtml",
-            lang="en",
+            lang=language,
         )
         epub_ch.content = chapter_xhtml.encode("utf-8")
         epub_ch.add_item(css_item)

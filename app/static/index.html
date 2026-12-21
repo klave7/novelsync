@@ -96,7 +96,14 @@
         </div>
       </div>
 
-      <div class="card chapter-manager">
+      <div class="detail-tabs" id="detailSubTabs">
+        <button class="detail-tab active" data-detail-tab="chapters">Chapters</button>
+        <button class="detail-tab" data-detail-tab="book-settings">
+          ⚙ Book Settings <span id="bookOverrideCountBadge" class="badge badge-site hidden" style="margin-left:6px;"></span>
+        </button>
+      </div>
+
+      <div id="detailTab-chapters" class="card chapter-manager">
         <div class="chapter-toolbar">
           <div class="toolbar-left">
             <h3>Chapters</h3>
@@ -141,6 +148,167 @@
           </table>
         </div>
       </div>
+
+      <!-- PER-BOOK SETTINGS PANEL -->
+      <div id="detailTab-book-settings" class="hidden">
+        <form id="bookSettingsForm" class="settings-grid">
+          <div class="card settings-card">
+            <h3>Metadata &amp; EPUB Output</h3>
+            <div class="form-group">
+              <label for="bs_title">Book Title</label>
+              <input type="text" id="bs_title" class="input" required />
+            </div>
+            <div class="form-group">
+              <label for="bs_author">Author</label>
+              <input type="text" id="bs_author" class="input" required />
+            </div>
+            <div class="form-group">
+              <label for="bs_tags">Tags / Genres (comma-separated)</label>
+              <input type="text" id="bs_tags" class="input" />
+            </div>
+            <div class="form-group">
+              <label for="bs_description">Description / Synopsis</label>
+              <textarea id="bs_description" class="input textarea" rows="3"></textarea>
+            </div>
+            <div class="form-group">
+              <label for="bs_custom_filename">Custom EPUB Filename (optional)</label>
+              <input type="text" id="bs_custom_filename" class="input" placeholder="Leave blank to use Book Title" />
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="bs_output_layout">Output Layout Override</label>
+                <select id="bs_output_layout" class="input">
+                  <option value="">Inherit Global</option>
+                  <option value="flat">Flat — Book Title.epub</option>
+                  <option value="book_folder">Book Folder — Title/Title.epub</option>
+                  <option value="author_book_folder">Author/Title/Title.epub</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="bs_epub_language">EPUB Language</label>
+                <input type="text" id="bs_epub_language" class="input" placeholder="Inherit Global (e.g. en)" />
+              </div>
+            </div>
+          </div>
+
+          <div class="card settings-card">
+            <h3>Content Cleaning Overrides</h3>
+            <p class="help-text" style="margin-bottom:12px;">
+              Choose <strong>Inherit Global</strong> or override specifically for this book.
+            </p>
+            <div class="override-grid">
+              <div class="form-group">
+                <label for="bs_remove_author_notes">Strip Author Notes</label>
+                <select id="bs_remove_author_notes" class="input" data-tri-key="remove_author_notes">
+                  <option value="">Inherit Global</option>
+                  <option value="true">On (Strip)</option>
+                  <option value="false">Off (Keep)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="bs_remove_watermarks">Remove CSS Watermarks</label>
+                <select id="bs_remove_watermarks" class="input" data-tri-key="remove_watermarks">
+                  <option value="">Inherit Global</option>
+                  <option value="true">On</option>
+                  <option value="false">Off</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="bs_remove_site_spam">Remove Obfuscated Site Names</label>
+                <select id="bs_remove_site_spam" class="input" data-tri-key="remove_site_spam">
+                  <option value="">Inherit Global</option>
+                  <option value="true">On</option>
+                  <option value="false">Off</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="bs_remove_hyperlinks">Strip Chapter Hyperlinks</label>
+                <select id="bs_remove_hyperlinks" class="input" data-tri-key="remove_hyperlinks">
+                  <option value="">Inherit Global</option>
+                  <option value="true">On (Keep text only)</option>
+                  <option value="false">Off (Keep links)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="bs_remove_empty_paragraphs">Remove Empty Paragraphs</label>
+                <select id="bs_remove_empty_paragraphs" class="input" data-tri-key="remove_empty_paragraphs">
+                  <option value="">Inherit Global</option>
+                  <option value="true">On</option>
+                  <option value="false">Off</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="bs_remove_duplicate_chapter_title">Remove Duplicate Chapter Title</label>
+                <select id="bs_remove_duplicate_chapter_title" class="input" data-tri-key="remove_duplicate_chapter_title">
+                  <option value="">Inherit Global</option>
+                  <option value="true">On</option>
+                  <option value="false">Off</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="bs_skip_images">Skip Chapter Images</label>
+                <select id="bs_skip_images" class="input" data-tri-key="skip_images">
+                  <option value="">Inherit Global</option>
+                  <option value="true">On (Text-only)</option>
+                  <option value="false">Off (Keep images)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="bs_request_delay_ms">Request Delay Override (ms)</label>
+                <input type="number" id="bs_request_delay_ms" class="input" min="300" max="15000" step="100" placeholder="Inherit Global" />
+              </div>
+            </div>
+          </div>
+
+          <div class="card settings-card">
+            <h3>EPUB Structure &amp; Styling</h3>
+            <div class="override-grid">
+              <div class="form-group">
+                <label for="bs_include_info_page">Include Book Info Page</label>
+                <select id="bs_include_info_page" class="input" data-tri-key="include_info_page">
+                  <option value="">Inherit Global</option>
+                  <option value="true">On</option>
+                  <option value="false">Off</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="bs_include_cover">Embed Cover Image</label>
+                <select id="bs_include_cover" class="input" data-tri-key="include_cover">
+                  <option value="">Inherit Global</option>
+                  <option value="true">On</option>
+                  <option value="false">Off</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="bs_custom_css">Custom EPUB CSS Override</label>
+              <textarea id="bs_custom_css" class="input textarea code-input" rows="4" placeholder="Leave blank to inherit global CSS. Example: p { text-indent: 1.5em; }"></textarea>
+            </div>
+          </div>
+
+          <div class="card settings-card">
+            <h3>Site-Name Spam &amp; Advanced Filters</h3>
+            <div class="form-group">
+              <label for="bs_site_spam_terms">Extra Site Names / Watermark Terms (one per line or comma-separated)</label>
+              <textarea id="bs_site_spam_terms" class="input textarea" rows="3" placeholder="e.g. novelcool.com, mysite.org (automatically detects obfuscated spellings, homoglyphs & zero-width chars)"></textarea>
+            </div>
+            <div class="form-group">
+              <label for="bs_custom_remove_selectors">Custom CSS Selectors to Remove</label>
+              <input type="text" id="bs_custom_remove_selectors" class="input" placeholder="e.g. .ad-box, .patreon-promo" />
+            </div>
+            <div class="form-group">
+              <label for="bs_custom_regex_removals">Custom Regex Removals (one per line)</label>
+              <textarea id="bs_custom_regex_removals" class="input textarea code-input" rows="3" placeholder="e.g. ^Translator:.*$"></textarea>
+            </div>
+          </div>
+
+          <div class="settings-footer" style="gap:10px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost" id="resetBookOverridesBtn">Reset Overrides to Global</button>
+            <button type="submit" class="btn btn-secondary">Save Book Settings</button>
+            <button type="button" class="btn btn-primary" id="saveAndRecleanBtn">Save, Re-clean Chapters &amp; Rebuild EPUB</button>
+          </div>
+        </form>
+      </div>
     </section>
 
     <!-- ACTIVITY LOGS VIEW -->
@@ -181,6 +349,26 @@
             <input type="checkbox" id="set_auto_rebuild_on_ignore" name="auto_rebuild_on_ignore" />
             <label for="set_auto_rebuild_on_ignore">Automatically rebuild EPUB when ignoring or restoring chapters</label>
           </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_download_on_add" name="download_on_add" />
+            <label for="set_download_on_add">Start downloading chapters immediately when adding a new book</label>
+          </div>
+          <div class="form-row-2" style="margin-top:12px;">
+            <div class="form-group" style="margin-bottom:0;">
+              <label for="set_epub_language">Default EPUB Language</label>
+              <input type="text" id="set_epub_language" name="epub_language" class="input" placeholder="en" />
+            </div>
+            <div class="form-group" style="margin-bottom:0; display:flex; flex-direction:column; justify-content:flex-end;">
+              <div class="form-check" style="margin-bottom:6px;">
+                <input type="checkbox" id="set_include_info_page" name="include_info_page" />
+                <label for="set_include_info_page">Include Book Info page</label>
+              </div>
+              <div class="form-check" style="margin-bottom:0;">
+                <input type="checkbox" id="set_include_cover" name="include_cover" />
+                <label for="set_include_cover">Embed Cover image</label>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="card settings-card">
@@ -202,7 +390,7 @@
         </div>
 
         <div class="card settings-card">
-          <h3>Content Cleaning</h3>
+          <h3>Content Cleaning (Global Defaults)</h3>
           <div class="form-check">
             <input type="checkbox" id="set_remove_author_notes" name="remove_author_notes" />
             <label for="set_remove_author_notes">Strip Author Notes (top &amp; bottom author note boxes)</label>
@@ -211,6 +399,26 @@
             <input type="checkbox" id="set_remove_watermarks" name="remove_watermarks" />
             <label for="set_remove_watermarks">Remove hidden anti-piracy CSS watermarks</label>
           </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_remove_site_spam" name="remove_site_spam" />
+            <label for="set_remove_site_spam">Detect &amp; remove obfuscated site names (e.g. <code>n.o.v.e.l.c.o.o.l</code>, homoglyphs, zero-width chars)</label>
+          </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_remove_hyperlinks" name="remove_hyperlinks" />
+            <label for="set_remove_hyperlinks">Strip hyperlinks inside chapters (keeps link text)</label>
+          </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_remove_empty_paragraphs" name="remove_empty_paragraphs" />
+            <label for="set_remove_empty_paragraphs">Remove empty paragraphs &amp; blank spacers</label>
+          </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_remove_duplicate_chapter_title" name="remove_duplicate_chapter_title" />
+            <label for="set_remove_duplicate_chapter_title">Remove duplicate chapter title repeated inside chapter text</label>
+          </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_skip_images" name="skip_images" />
+            <label for="set_skip_images">Skip images inside chapters (text-only EPUBs)</label>
+          </div>
           <div class="form-group">
             <label for="set_flaresolverr_url">FlareSolverr URL (Cloudflare bypass)</label>
             <input type="text" id="set_flaresolverr_url" name="flaresolverr_url" class="input" placeholder="http://10.16.0.10:8191 (leave blank to disable)" />
@@ -218,6 +426,36 @@
           <div class="form-group">
             <label for="set_user_agent">HTTP User-Agent</label>
             <input type="text" id="set_user_agent" name="user_agent" class="input" />
+          </div>
+        </div>
+
+        <div class="card settings-card">
+          <h3>Site-Name Watermark &amp; Advanced Filters</h3>
+          <div class="form-group">
+            <label for="set_site_spam_terms">Extra Site Names / Watermark Terms</label>
+            <textarea id="set_site_spam_terms" name="site_spam_terms" class="input textarea" rows="2" placeholder="novelcool.com, novelfull, etc. (25+ common novel sites are already built in)"></textarea>
+            <small class="help-text">Detects spaced letters, punctuation, fullwidth, Cyrillic/Greek lookalikes, leetspeak, and zero-width characters.</small>
+          </div>
+          <div class="form-group">
+            <label for="set_custom_remove_selectors">Custom CSS Selectors to Remove</label>
+            <input type="text" id="set_custom_remove_selectors" name="custom_remove_selectors" class="input" placeholder="e.g. .ad-banner, .promo-box" />
+          </div>
+          <div class="form-group">
+            <label for="set_custom_regex_removals">Custom Regex Removals (one per line)</label>
+            <textarea id="set_custom_regex_removals" name="custom_regex_removals" class="input textarea code-input" rows="2"></textarea>
+          </div>
+          <div class="form-group">
+            <label for="set_custom_css">Custom EPUB CSS</label>
+            <textarea id="set_custom_css" name="custom_css" class="input textarea code-input" rows="2" placeholder="p { text-indent: 1.5em; }"></textarea>
+          </div>
+          <div class="cleaner-tester">
+            <label for="cleanerTestInput" style="font-size:0.84rem; font-weight:600; display:block; margin-bottom:6px;">Test Obfuscated Watermark Cleaner</label>
+            <textarea id="cleanerTestInput" class="input textarea" rows="2" placeholder="Paste tricky text like: He stepped forward (ｎ.о.ｖ.е.ｌ.с.о.о.ｌ.с.о.ｍ) into the night."></textarea>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px;">
+              <button type="button" class="btn btn-secondary btn-sm" id="runCleanerTestBtn">Test Cleaner</button>
+              <span class="help-text" style="margin:0;">Uses your saved + current terms above</span>
+            </div>
+            <div id="cleanerTestResult" class="cleaner-result hidden"></div>
           </div>
         </div>
 
@@ -267,8 +505,8 @@
           <label for="bookAutoSyncInput">Monitor daily for new chapters</label>
         </div>
         <div class="form-check">
-          <input type="checkbox" id="bookDownloadNowInput" checked />
-          <label for="bookDownloadNowInput">Start downloading chapters &amp; building EPUB immediately</label>
+          <input type="checkbox" id="bookDownloadNowInput" />
+          <label for="bookDownloadNowInput">Start downloading chapters immediately (uncheck to review Book Settings &amp; chapter list first)</label>
         </div>
         <div id="addBookError" class="form-error" role="alert"></div>
         <div class="modal-footer">

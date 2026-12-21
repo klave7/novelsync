@@ -1,4 +1,5 @@
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -7,20 +8,24 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config import STATIC_DIR
+from app.cleaner import clean_chapter_html
+from app.config import BOOK_OVERRIDE_KEYS, STATIC_DIR
 from app.database import (
     add_log,
     db_session,
     get_all_settings,
+    get_effective_book_settings,
     get_logs,
     get_setting,
     init_db,
+    parse_book_overrides,
     update_settings,
 )
 from app.models import (
     AddBookRequest,
     BulkChapterIgnoreRequest,
     ChapterIgnoreRequest,
+    TestCleanerRequest,
     UpdateBookRequest,
     UpdateSettingsRequest,
 )
@@ -72,6 +77,8 @@ def _enrich_book(conn, row) -> Dict[str, Any]:
     book["has_cover"] = bool(book.get("cover_path") and Path(book["cover_path"]).is_file())
     book["has_epub"] = bool(book.get("epub_path") and Path(book["epub_path"]).is_file())
     book["progress"] = sync_progress.get(book["id"])
+    book["book_settings"] = parse_book_overrides(book.get("settings_json"))
+    book["effective_settings"] = get_effective_book_settings(book)
     return book
 
 
@@ -122,11 +129,29 @@ def update_book(book_id: int, req: UpdateBookRequest) -> Dict[str, Any]:
 
         title = req.title.strip() if req.title is not None else row["title"]
         author = req.author.strip() if req.author is not None else row["author"]
+        description = req.description if req.description is not None else row["description"]
+        tags = req.tags.strip() if req.tags is not None else row["tags"]
+        cover_url = req.cover_url.strip() if req.cover_url is not None else row["cover_url"]
         auto_sync = (1 if req.auto_sync else 0) if req.auto_sync is not None else row["auto_sync"]
 
+        overrides = parse_book_overrides(row["settings_json"])
+        if req.book_settings is not None:
+            for k, v in req.book_settings.items():
+                if k not in BOOK_OVERRIDE_KEYS:
+                    continue
+                if v is None:
+                    overrides.pop(k, None)
+                else:
+                    overrides[k] = str(v)
+
         conn.execute(
-            "UPDATE books SET title = ?, author = ?, auto_sync = ? WHERE id = ?",
-            (title, author, auto_sync, book_id),
+            """
+            UPDATE books
+            SET title = ?, author = ?, description = ?, tags = ?, cover_url = ?,
+                auto_sync = ?, settings_json = ?
+            WHERE id = ?
+            """,
+            (title, author, description, tags, cover_url, auto_sync, json.dumps(overrides), book_id),
         )
         updated = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
         return _enrich_book(conn, updated)
@@ -178,21 +203,25 @@ async def trigger_sync_all() -> Dict[str, Any]:
 
 
 @app.post("/api/books/{book_id}/rebuild")
-def trigger_rebuild_epub(book_id: int) -> Dict[str, Any]:
+def trigger_rebuild_epub(
+    book_id: int,
+    reclean: bool = Query(default=False),
+) -> Dict[str, Any]:
     with db_session() as conn:
         row = conn.execute("SELECT title FROM books WHERE id = ?", (book_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Book not found")
         title = row["title"]
 
-    path = rebuild_book_epub(book_id)
+    path = rebuild_book_epub(book_id, reclean=reclean)
     if path is None:
         raise HTTPException(
             status_code=400,
             detail="No downloaded, non-ignored chapters available to build an EPUB.",
         )
-    add_log(f"Rebuilt EPUB for '{title}' at {path}", level="info", book_id=book_id)
-    return {"rebuilt": True, "epub_path": str(path)}
+    action = "Re-cleaned chapters and rebuilt EPUB" if reclean else "Rebuilt EPUB"
+    add_log(f"{action} for '{title}' at {path}", level="info", book_id=book_id)
+    return {"rebuilt": True, "recleaned": reclean, "epub_path": str(path)}
 
 
 @app.get("/api/books/{book_id}/cover")
@@ -346,6 +375,23 @@ def read_logs(
     book_id: Optional[int] = Query(default=None),
 ) -> List[Dict[str, Any]]:
     return get_logs(limit=limit, book_id=book_id)
+
+
+@app.post("/api/tools/test-cleaner")
+def test_cleaner_endpoint(req: TestCleanerRequest) -> Dict[str, Any]:
+    html_in = "".join(
+        f"<p>{line}</p>" for line in req.sample_text.splitlines() if line.strip()
+    )
+    cleaned_html, word_count = clean_chapter_html(
+        html_in,
+        options={
+            "remove_site_spam": True,
+            "site_spam_terms": req.site_spam_terms,
+            "custom_regex_removals": req.custom_regex_removals,
+            "remove_empty_paragraphs": True,
+        },
+    )
+    return {"cleaned_html": cleaned_html, "word_count": word_count}
 
 
 @app.get("/api/status")
