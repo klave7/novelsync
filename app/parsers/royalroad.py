@@ -5,6 +5,7 @@ from urllib.parse import urljoin, urlparse, urlunparse
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
+from app.book_structure import infer_volumes_from_titles
 from app.parsers.base import (
     BaseParser,
     BookMetadata,
@@ -273,8 +274,18 @@ class RoyalRoadParser(BaseParser):
         return ""
 
     def _extract_chapters(self, html: str, soup: BeautifulSoup, base_url: str) -> List[ChapterRef]:
-        # Primary (redesign-proof): window.chapters = [...]
+        # Primary (redesign-proof): window.chapters = [...] & optional window.volumes = [...]
         raw_chapters = _extract_balanced_json(html, "window.chapters")
+        raw_volumes = _extract_balanced_json(html, "window.volumes")
+        volume_map: Dict[Any, str] = {}
+        if isinstance(raw_volumes, list):
+            for vol in raw_volumes:
+                if isinstance(vol, dict) and vol.get("id") is not None:
+                    v_title = _collapse_ws(str(vol.get("title") or ""))
+                    if v_title:
+                        volume_map[vol["id"]] = v_title
+                        volume_map[str(vol["id"])] = v_title
+
         parsed_base = urlparse(base_url)
         fiction_path = parsed_base.path.rstrip("/")
 
@@ -294,15 +305,28 @@ class RoyalRoadParser(BaseParser):
                 remote_id = str(c_id) if c_id is not None else self._extract_chapter_id(full_url)
                 title = _collapse_ws(str(item.get("title") or "Untitled Chapter"))
                 published_at = str(item.get("date") or "")
+                vol_id = item.get("volumeId")
+                vol_title = ""
+                if vol_id is not None:
+                    vol_title = volume_map.get(vol_id) or volume_map.get(str(vol_id)) or ""
                 results.append(
                     ChapterRef(
                         source_url=full_url,
                         title=title,
                         remote_id=remote_id,
                         published_at=published_at,
+                        volume_title=vol_title,
                     )
                 )
             if results:
+                # If RoyalRoad's built-in volumes weren't used (or only 0-1 volume),
+                # fall back to chapter-title Book/Volume naming detection.
+                distinct_rr_vols = {c.volume_title for c in results if c.volume_title}
+                if len(distinct_rr_vols) < 2:
+                    inferred = infer_volumes_from_titles([c.title for c in results])
+                    if any(inferred):
+                        for ch_ref, v_lbl in zip(results, inferred):
+                            ch_ref.volume_title = v_lbl
                 return results
 
         # Fallback: legacy <table id="chapters">
@@ -327,6 +351,11 @@ class RoyalRoadParser(BaseParser):
                         published_at=published_at,
                     )
                 )
+            if results:
+                inferred = infer_volumes_from_titles([c.title for c in results])
+                if any(inferred):
+                    for ch_ref, v_lbl in zip(results, inferred):
+                        ch_ref.volume_title = v_lbl
             return results
 
         return []

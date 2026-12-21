@@ -395,6 +395,7 @@ function renderBookDetail() {
         ${b.sync_time && !b.completed ? `<span class="badge badge-site">⏰ Daily @ ${escapeHtml(b.sync_time)}</span>` : ""}
         ${b.next_sync_at ? `<span class="badge badge-muted">Next sync: ${formatDate(b.next_sync_at)}</span>` : ""}
         ${b.archived_chapters > 0 ? `<span class="badge badge-amber">${b.archived_chapters} stub-protected</span>` : ""}
+        ${b.detected_volumes && b.detected_volumes.length >= 2 ? `<span class="badge badge-site">${b.detected_volumes.length} books detected</span>` : ""}
         ${b.ignored_chapters > 0 ? `<span class="badge badge-muted">${b.ignored_chapters} ignored</span>` : ""}
       </div>
       ${b.description ? `<div class="detail-desc">${escapeHtml(b.description)}</div>` : ""}
@@ -433,6 +434,18 @@ function renderBookDetail() {
     ovBadge.classList.remove("hidden");
   } else {
     ovBadge.classList.add("hidden");
+  }
+
+  // Stubbed intro banner on Chapters tab
+  const stubBanner = document.getElementById("stubIntroBanner");
+  if (stubBanner) {
+    if (b.stub_intro_unignored_count > 0) {
+      stubBanner.classList.remove("hidden");
+      document.getElementById("stubIntroBannerText").textContent =
+        `Detected ${b.stub_intro_unignored_count} stubbed intro/preview chapter(s) (${b.stub_intro_reason}).`;
+    } else {
+      stubBanner.classList.add("hidden");
+    }
   }
 
   // Progress banner
@@ -521,6 +534,8 @@ function renderChaptersTable() {
     return;
   }
 
+  const stubIntroIds = new Set((state.activeBook && state.activeBook.stub_intro_chapter_ids) || []);
+
   tbody.innerHTML = state.chapters
     .map((ch) => {
       const checked = state.selectedChapters.has(ch.id) ? "checked" : "";
@@ -539,6 +554,15 @@ function renderChaptersTable() {
           `<span class="badge badge-amber" title="Removed from upstream site (e.g. Amazon KU) — kept locally">Archived</span>`
         );
       }
+      if (stubIntroIds.has(ch.id)) {
+        badges.push(
+          `<span class="badge badge-amber" title="${escapeHtml((state.activeBook && state.activeBook.stub_intro_reason) || "Detected stubbed intro/preview chapter")}">Stub Intro</span>`
+        );
+      }
+
+      const volTag = ch.volume_title
+        ? `<span class="badge badge-muted" style="margin-right:6px;">${escapeHtml(ch.volume_title)}</span>`
+        : "";
 
       const toggleBtn = ch.ignored
         ? `<button class="btn btn-secondary btn-sm" data-toggle-ignore="${ch.id}" data-ignore-val="false">Restore</button>`
@@ -556,7 +580,7 @@ function renderChaptersTable() {
         <tr class="${rowClass}">
           <td><input type="checkbox" class="ch-checkbox" data-ch-id="${ch.id}" ${checked} /></td>
           <td class="col-num">${ch.chapter_order}</td>
-          <td>${escapeHtml(ch.title)}</td>
+          <td>${volTag}${escapeHtml(ch.title)}</td>
           <td><div class="badge-row" style="margin:0;">${badges.join("")}</div></td>
           <td class="col-words">${ch.downloaded ? formatNumber(ch.word_count) : "—"}</td>
           <td class="col-actions">${previewBtn} ${refetchBtn} ${toggleBtn}</td>
@@ -671,6 +695,31 @@ function populateBookSettingsForm(book) {
     }
     sel.value = key in ov ? ov[key] : "";
   });
+
+  // Live detection summaries for Books/Volumes and Stubbed Intro Chapters
+  const volInfoEl = document.getElementById("bs_detected_volumes_info");
+  if (volInfoEl) {
+    const vols = book.detected_volumes || [];
+    if (vols.length >= 2) {
+      volInfoEl.textContent =
+        `Detected ${vols.length} books: ` +
+        vols.map((v) => `${v.title} (${v.count} ch)`).join(" · ");
+    } else {
+      volInfoEl.textContent =
+        "No separate books/volumes detected yet (checks RoyalRoad's built-in Books & chapter title numbering).";
+    }
+  }
+
+  const stubInfoEl = document.getElementById("bs_stub_intro_info");
+  if (stubInfoEl) {
+    if (book.stub_intro_count > 0) {
+      stubInfoEl.textContent =
+        `Detected ${book.stub_intro_count} stubbed intro chapter(s) (${book.stub_intro_reason}).`;
+    } else {
+      stubInfoEl.textContent =
+        "No stubbed intro/preview chapters detected for this book.";
+    }
+  }
 }
 
 function collectBookSettingsPayload() {
@@ -809,6 +858,9 @@ async function loadSettings() {
     document.getElementById("set_auto_rebuild_on_ignore").checked =
       s.auto_rebuild_on_ignore === "true";
     document.getElementById("set_download_on_add").checked = s.download_on_add === "true";
+    document.getElementById("set_split_by_book").checked = s.split_by_book === "true";
+    document.getElementById("set_ignore_stub_intro_chapters").checked =
+      s.ignore_stub_intro_chapters === "true";
     document.getElementById("set_epub_language").value = s.epub_language || "en";
     document.getElementById("set_include_info_page").checked = s.include_info_page !== "false";
     document.getElementById("set_include_cover").checked = s.include_cover !== "false";
@@ -1132,6 +1184,26 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast(`Selected ${matched} likely non-story chapter(s). Review and click Ignore Selected.`, "info");
     } else {
       showToast("No obvious non-story chapter titles found in this view.", "info");
+    }
+  };
+
+  document.getElementById("ignoreStubIntrosBannerBtn").onclick = async () => {
+    if (!state.activeBookId) return;
+    try {
+      const res = await api(`/api/books/${state.activeBookId}/chapters/ignore-stub-intros`, {
+        method: "POST",
+      });
+      if (res.ignored_count > 0) {
+        showToast(
+          `Ignored ${res.ignored_count} stubbed intro chapter(s)${res.epub_rebuilt ? " & rebuilt EPUB" : ""}.`,
+          "success"
+        );
+        await refreshBookDetail();
+      } else {
+        showToast("All detected stubbed intro chapters are already ignored.", "info");
+      }
+    } catch (err) {
+      showToast(err.message, "error");
     }
   };
 
@@ -1459,6 +1531,10 @@ document.addEventListener("DOMContentLoaded", () => {
         document.getElementById("set_auto_rebuild_on_ignore").checked
       ),
       download_on_add: String(document.getElementById("set_download_on_add").checked),
+      split_by_book: String(document.getElementById("set_split_by_book").checked),
+      ignore_stub_intro_chapters: String(
+        document.getElementById("set_ignore_stub_intro_chapters").checked
+      ),
       epub_language: document.getElementById("set_epub_language").value.trim() || "en",
       include_info_page: String(document.getElementById("set_include_info_page").checked),
       include_cover: String(document.getElementById("set_include_cover").checked),

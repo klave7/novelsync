@@ -85,6 +85,7 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 remote_id TEXT NOT NULL DEFAULT '',
                 source_url TEXT NOT NULL,
                 title TEXT NOT NULL,
+                volume_title TEXT NOT NULL DEFAULT '',
                 chapter_order INTEGER NOT NULL,
                 content_html TEXT NOT NULL DEFAULT '',
                 raw_html TEXT NOT NULL DEFAULT '',
@@ -158,6 +159,10 @@ def init_db(db_path: Optional[Path] = None) -> None:
         if "raw_html" not in ch_cols:
             conn.execute(
                 "ALTER TABLE chapters ADD COLUMN raw_html TEXT NOT NULL DEFAULT ''"
+            )
+        if "volume_title" not in ch_cols:
+            conn.execute(
+                "ALTER TABLE chapters ADD COLUMN volume_title TEXT NOT NULL DEFAULT ''"
             )
 
         for key, value in DEFAULT_SETTINGS.items():

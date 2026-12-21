@@ -3,7 +3,7 @@ import os
 import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ebooklib import epub
 
@@ -78,13 +78,20 @@ def resolve_epub_path(
     author: str,
     custom_filename: str = "",
     volume_num: Optional[int] = None,
+    volume_label: str = "",
 ) -> Path:
     base = Path(output_dir)
     raw_name = (custom_filename or "").strip()
     if raw_name.lower().endswith(".epub"):
         raw_name = raw_name[:-5].strip()
     safe_filename = sanitize_filename(raw_name or title, "Untitled Book")
-    if volume_num is not None:
+    if volume_label:
+        safe_vol = sanitize_filename(volume_label, f"Vol {volume_num or 1:02d}")
+        if safe_vol.lower().startswith(safe_filename.lower()):
+            safe_filename = safe_vol
+        else:
+            safe_filename = sanitize_filename(f"{safe_filename} - {safe_vol}", safe_filename)
+    elif volume_num is not None:
         safe_filename = f"{safe_filename} - Vol {volume_num:02d}"
     safe_title = sanitize_filename(title, "Untitled Book")
     safe_author = sanitize_filename(author, "Unknown Author")
@@ -105,9 +112,10 @@ def _write_single_epub(
     epub_options: Optional[Dict[str, Any]] = None,
     volume_num: Optional[int] = None,
     volume_total: Optional[int] = None,
+    volume_label: str = "",
 ) -> Path:
     """
-    Generate a single EPUB (or one volume of a split EPUB) atomically.
+    Generate a single EPUB (or one book/volume of a split EPUB) atomically.
     """
     opts = epub_options or {}
     custom_filename = str(opts.get("custom_filename") or "")
@@ -116,11 +124,16 @@ def _write_single_epub(
     language = str(opts.get("epub_language") or "en").strip() or "en"
     custom_css = str(opts.get("custom_css") or "").strip()
 
-    display_title = (
-        f"{book['title']} — Vol. {volume_num}"
-        if volume_num is not None
-        else book["title"]
-    )
+    if volume_label:
+        if volume_label.lower().startswith((book["title"] or "").lower()):
+            display_title = volume_label
+        else:
+            display_title = f"{book['title']} — {volume_label}"
+    elif volume_num is not None:
+        display_title = f"{book['title']} — Vol. {volume_num}"
+    else:
+        display_title = book["title"]
+
     target_path = resolve_epub_path(
         output_dir,
         layout,
@@ -128,11 +141,18 @@ def _write_single_epub(
         book["author"],
         custom_filename=custom_filename,
         volume_num=volume_num,
+        volume_label=volume_label,
     )
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
     ebook = epub.EpubBook()
-    vol_suffix = f"-vol{volume_num}" if volume_num is not None else ""
+    if volume_label:
+        vol_slug = re.sub(r"[^a-z0-9]+", "-", volume_label.lower()).strip("-") or f"vol{volume_num or 1}"
+        vol_suffix = f"-{vol_slug}"
+    elif volume_num is not None:
+        vol_suffix = f"-vol{volume_num}"
+    else:
+        vol_suffix = ""
     ebook.set_identifier(f"booksync-{book['id']}{vol_suffix}-{book['source_url']}")
     ebook.set_title(display_title)
     ebook.set_language(language)
@@ -187,11 +207,12 @@ def _write_single_epub(
         esc_title = html.escape(display_title)
         esc_author = html.escape(book["author"] or "Unknown")
         esc_source = html.escape(book.get("source_url") or "")
-        vol_line = (
-            f"<p><strong>Volume:</strong> {volume_num} of {volume_total}</p>"
-            if volume_num is not None and volume_total is not None
-            else ""
-        )
+        if volume_label and volume_num is not None and volume_total is not None:
+            vol_line = f"<p><strong>Book / Volume:</strong> {html.escape(volume_label)} ({volume_num} of {volume_total})</p>"
+        elif volume_num is not None and volume_total is not None:
+            vol_line = f"<p><strong>Volume:</strong> {volume_num} of {volume_total}</p>"
+        else:
+            vol_line = ""
         desc_paragraphs = "".join(
             f"<p>{html.escape(p.strip())}</p>"
             for p in (book.get("description") or "").split("\n")
@@ -287,10 +308,49 @@ def build_epubs(
     epub_options: Optional[Dict[str, Any]] = None,
 ) -> List[Path]:
     """
-    Generate one EPUB (or multiple volume EPUBs when split_every_n_chapters > 0).
+    Generate one EPUB (or multiple EPUBs when split_by_book=True or split_every_n_chapters > 0).
     Returns the list of generated EPUB paths.
     """
     opts = epub_options or {}
+    split_by_book = bool(opts.get("split_by_book", False))
+
+    if split_by_book and chapters:
+        # Group chapters in reading order by detected volume_title
+        first_labeled = next(
+            ((ch.get("volume_title") or "").strip() for ch in chapters if (ch.get("volume_title") or "").strip()),
+            "",
+        )
+        if first_labeled:
+            ordered_groups: List[Tuple[str, List[Dict[str, Any]]]] = []
+            group_map: Dict[str, List[Dict[str, Any]]] = {}
+            current_label = first_labeled
+            for ch in chapters:
+                lbl = (ch.get("volume_title") or "").strip()
+                if lbl:
+                    current_label = lbl
+                if current_label not in group_map:
+                    group_map[current_label] = []
+                    ordered_groups.append((current_label, group_map[current_label]))
+                group_map[current_label].append(ch)
+
+            if len(ordered_groups) >= 2:
+                total_vols = len(ordered_groups)
+                paths: List[Path] = []
+                for vol_idx, (vol_label, vol_chapters) in enumerate(ordered_groups, start=1):
+                    paths.append(
+                        _write_single_epub(
+                            book,
+                            vol_chapters,
+                            output_dir=output_dir,
+                            layout=layout,
+                            epub_options=opts,
+                            volume_num=vol_idx,
+                            volume_total=total_vols,
+                            volume_label=vol_label,
+                        )
+                    )
+                return paths
+
     try:
         split_n = int(opts.get("split_every_n_chapters") or 0)
     except (ValueError, TypeError):
@@ -299,7 +359,7 @@ def build_epubs(
     if split_n > 0 and len(chapters) > split_n:
         chunks = [chapters[i : i + split_n] for i in range(0, len(chapters), split_n)]
         total_vols = len(chunks)
-        paths: List[Path] = []
+        paths = []
         for vol_idx, chunk in enumerate(chunks, start=1):
             paths.append(
                 _write_single_epub(

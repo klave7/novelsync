@@ -10,6 +10,11 @@ from urllib.parse import urlparse
 
 import httpx
 
+from app.book_structure import (
+    detect_stub_intro_chapters,
+    infer_volumes_from_titles,
+    summarize_volumes,
+)
 from app.cleaner import clean_chapter_html
 from app.config import COVERS_DIR, ERROR_LOGS_DIR, FLARESOLVERR_TIMEOUT_MS, FLARESOLVERR_URL
 from app.database import (
@@ -307,6 +312,41 @@ def apply_auto_ignore_to_book(
         return len(matched_ids)
 
 
+def apply_stub_intro_ignore(
+    book_id: int,
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Detect and ignore leftover stubbed-book intro/preview chapters for a book."""
+    with db_session(db_path) as conn:
+        book_row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+        if not book_row:
+            raise ValueError(f"Book {book_id} not found.")
+        book = dict(book_row)
+        rows = conn.execute(
+            "SELECT * FROM chapters WHERE book_id = ? ORDER BY chapter_order ASC, id ASC",
+            (book_id,),
+        ).fetchall()
+        chapters = [dict(r) for r in rows]
+
+        # Backfill volume_title in memory if needed for stub detection
+        if chapters and not any((c.get("volume_title") or "").strip() for c in chapters):
+            inferred = infer_volumes_from_titles([c.get("title") or "" for c in chapters])
+            for c, vt in zip(chapters, inferred):
+                c["volume_title"] = vt
+
+        detected = detect_stub_intro_chapters(book, chapters)
+        target_ids = detected["chapter_ids"]
+        if not target_ids:
+            return {"ignored_count": 0, "reason": ""}
+
+        placeholders = ",".join("?" for _ in target_ids)
+        cur = conn.execute(
+            f"UPDATE chapters SET ignored = 1 WHERE book_id = ? AND ignored = 0 AND id IN ({placeholders})",
+            [book_id, *target_ids],
+        )
+        return {"ignored_count": cur.rowcount, "reason": detected["reason"]}
+
+
 def _parse_int_opt(settings: Dict[str, str], key: str) -> Optional[int]:
     raw = str(settings.get(key) or "").strip()
     if not raw:
@@ -369,7 +409,15 @@ def merge_remote_chapters(
 
         seen_existing_ids = set()
 
-        for ref in remote_chapters:
+        # If parser didn't attach explicit volume_title (e.g. non-RR site), try title-based inference
+        inferred_vols: List[str] = []
+        if remote_chapters and not any(getattr(r, "volume_title", "") for r in remote_chapters):
+            inferred_vols = infer_volumes_from_titles([getattr(r, "title", "") for r in remote_chapters])
+
+        for ref_idx, ref in enumerate(remote_chapters):
+            ref_vol = getattr(ref, "volume_title", "") or (
+                inferred_vols[ref_idx] if ref_idx < len(inferred_vols) else ""
+            )
             existing = None
             if ref.remote_id and ref.remote_id in by_remote_id:
                 existing = by_remote_id[ref.remote_id]
@@ -384,6 +432,7 @@ def merge_remote_chapters(
                     """
                     UPDATE chapters
                     SET title = ?, source_url = ?, remote_id = ?,
+                        volume_title = CASE WHEN ? != '' THEN ? ELSE volume_title END,
                         published_at = CASE WHEN ? != '' THEN ? ELSE published_at END,
                         removed_upstream = 0
                     WHERE id = ?
@@ -392,6 +441,8 @@ def merge_remote_chapters(
                         ref.title or existing["title"],
                         ref.source_url,
                         ref.remote_id or existing["remote_id"],
+                        ref_vol,
+                        ref_vol,
                         ref.published_at,
                         ref.published_at,
                         existing["id"],
@@ -409,16 +460,17 @@ def merge_remote_chapters(
                 conn.execute(
                     """
                     INSERT INTO chapters (
-                        book_id, remote_id, source_url, title, chapter_order,
+                        book_id, remote_id, source_url, title, volume_title, chapter_order,
                         ignored, published_at, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         book_id,
                         ref.remote_id,
                         ref.source_url,
                         ref.title,
+                        ref_vol,
                         max_order,
                         should_ignore,
                         ref.published_at,
@@ -517,6 +569,12 @@ def rebuild_book_epub(
 
     output_dir = effective["output_dir"]
     layout = effective.get("output_layout", "flat")
+    split_by_book = _bool_opt(effective, "split_by_book", False)
+    if split_by_book and not any((c.get("volume_title") or "").strip() for c in chapters):
+        inferred = infer_volumes_from_titles([c.get("title") or "" for c in chapters])
+        for c, vt in zip(chapters, inferred):
+            c["volume_title"] = vt
+
     epub_options = {
         "custom_filename": effective.get("custom_filename", ""),
         "include_info_page": _bool_opt(effective, "include_info_page", True),
@@ -524,6 +582,7 @@ def rebuild_book_epub(
         "epub_language": effective.get("epub_language", "en"),
         "custom_css": effective.get("custom_css", ""),
         "split_every_n_chapters": _parse_int_opt(effective, "split_every_n_chapters") or 0,
+        "split_by_book": split_by_book,
     }
 
     epub_paths = build_epubs(
@@ -972,6 +1031,15 @@ async def _run_sync_book_locked(
                         book_id=book_id,
                         db_path=db_path,
                     )
+                if _bool_opt(effective, "ignore_stub_intro_chapters", False):
+                    stub_res = apply_stub_intro_ignore(book_id, db_path=db_path)
+                    if stub_res["ignored_count"] > 0:
+                        add_log(
+                            f"'{book['title']}': auto-ignored {stub_res['ignored_count']} stubbed intro chapter(s) ({stub_res['reason']}).",
+                            level="info",
+                            book_id=book_id,
+                            db_path=db_path,
+                        )
                 if merge_stats["newly_removed_upstream"] > 0:
                     stub_msg = (
                         f"'{book['title']}': {merge_stats['newly_removed_upstream']} chapter(s) "

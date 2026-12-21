@@ -126,6 +126,13 @@
       </div>
 
       <div id="detailTab-chapters" class="card chapter-manager">
+        <div id="stubIntroBanner" class="bulk-bar hidden" style="background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.35);">
+          <span id="stubIntroBannerText" style="color: #fbbf24;"></span>
+          <button type="button" class="btn btn-warning btn-sm" id="ignoreStubIntrosBannerBtn">
+            Ignore Detected Stub Intros
+          </button>
+        </div>
+
         <div class="chapter-toolbar">
           <div class="toolbar-left">
             <h3>Chapters</h3>
@@ -257,7 +264,25 @@
             </div>
             <small class="help-text" style="margin-top:-10px; margin-bottom:14px;">Skip early volumes you already bought on Kindle or limit which chapters are downloaded &amp; included in EPUBs.</small>
             <div class="form-group">
-              <label for="bs_split_every_n_chapters">Split EPUB Every N Chapters (0 = single EPUB)</label>
+              <label for="bs_split_by_book">Output Individual EPUB per Detected Book / Volume</label>
+              <select id="bs_split_by_book" class="input" data-tri-key="split_by_book">
+                <option value="">Inherit Global</option>
+                <option value="true">On (One EPUB per Book/Volume)</option>
+                <option value="false">Off (Single combined EPUB)</option>
+              </select>
+              <small class="help-text" id="bs_detected_volumes_info">Uses RoyalRoad's built-in Book/Volume structure or chapter title naming (e.g. Book 1, Vol. 2).</small>
+            </div>
+            <div class="form-group">
+              <label for="bs_ignore_stub_intro_chapters">Ignore Stubbed Book Intro / Preview Chapters</label>
+              <select id="bs_ignore_stub_intro_chapters" class="input" data-tri-key="ignore_stub_intro_chapters">
+                <option value="">Inherit Global</option>
+                <option value="true">On (Auto-ignore stub preview chapters)</option>
+                <option value="false">Off (Keep preview chapters)</option>
+              </select>
+              <small class="help-text" id="bs_stub_intro_info">Detects leftover Book 1 preview/sample chapters before a stub notice or large chapter numbering gap.</small>
+            </div>
+            <div class="form-group">
+              <label for="bs_split_every_n_chapters">Split EPUB Every N Chapters (0 = off; ignored if Split by Book is active)</label>
               <input type="number" id="bs_split_every_n_chapters" class="input" min="0" step="10" placeholder="0 (single EPUB, e.g. 200 for Vol 01, Vol 02...)" />
             </div>
           </div>
@@ -439,6 +464,14 @@
           <div class="form-check">
             <input type="checkbox" id="set_download_on_add" name="download_on_add" />
             <label for="set_download_on_add">Start downloading chapters immediately when adding a new book</label>
+          </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_split_by_book" name="split_by_book" />
+            <label for="set_split_by_book">Output individual EPUBs per detected Book / Volume by default</label>
+          </div>
+          <div class="form-check">
+            <input type="checkbox" id="set_ignore_stub_intro_chapters" name="ignore_stub_intro_chapters" />
+            <label for="set_ignore_stub_intro_chapters">Auto-ignore detected stubbed book intro / preview chapters by default</label>
           </div>
           <div class="form-row-2" style="margin-top:12px;">
             <div class="form-group" style="margin-bottom:0;">

@@ -1002,3 +1002,144 @@ def test_global_sync_queue_runs_books_strictly_sequentially(tmp_path, monkeypatc
     assert active["max_concurrent"] == 1
 
 
+def test_royalroad_builtin_volumes_and_split_by_book_epubs(tmp_path):
+    from app.epub_builder import build_epubs
+
+    rr_volumes_html = """
+    <html>
+    <head>
+      <meta property="og:title" content="Arcane Saga | Royal Road" />
+      <meta property="books:author" content="Test Author" />
+    </head>
+    <body>
+      <div class="fic-header"><h1>Arcane Saga</h1></div>
+      <script>
+        window.volumes = [
+          {"id": 10, "title": "Book 1: The Spark", "order": 0},
+          {"id": 20, "title": "Book 2: The Flame", "order": 1}
+        ];
+        window.chapters = [
+          {"id": 1, "volumeId": 10, "title": "Chapter 1", "slug": "ch-1", "url": "/fiction/999/arcane-saga/chapter/1/ch-1"},
+          {"id": 2, "volumeId": 10, "title": "Chapter 2", "slug": "ch-2", "url": "/fiction/999/arcane-saga/chapter/2/ch-2"},
+          {"id": 3, "volumeId": 20, "title": "Chapter 3", "slug": "ch-3", "url": "/fiction/999/arcane-saga/chapter/3/ch-3"},
+          {"id": 4, "volumeId": 20, "title": "Chapter 4", "slug": "ch-4", "url": "/fiction/999/arcane-saga/chapter/4/ch-4"}
+        ];
+      </script>
+    </body>
+    </html>
+    """
+    parser = RoyalRoadParser()
+    meta = parser.parse_book_page(rr_volumes_html, "https://www.royalroad.com/fiction/999/arcane-saga")
+    assert [c.volume_title for c in meta.chapters] == [
+        "Book 1: The Spark",
+        "Book 1: The Spark",
+        "Book 2: The Flame",
+        "Book 2: The Flame",
+    ]
+
+    book = {
+        "id": 42,
+        "title": "Arcane Saga",
+        "author": "Test Author",
+        "source_url": "https://www.royalroad.com/fiction/999/arcane-saga",
+        "description": "Epic.",
+        "tags": "Fantasy",
+        "cover_path": "",
+    }
+    ch_dicts = [
+        {"title": c.title, "volume_title": c.volume_title, "content_html": f"<p>Text of {c.title}</p>"}
+        for c in meta.chapters
+    ]
+    paths = build_epubs(
+        book,
+        ch_dicts,
+        output_dir=str(tmp_path),
+        layout="flat",
+        epub_options={"split_by_book": True},
+    )
+    assert len(paths) == 2
+    assert paths[0].name == "Arcane Saga - Book 1 The Spark.epub"
+    assert paths[1].name == "Arcane Saga - Book 2 The Flame.epub"
+    assert all(p.is_file() and p.stat().st_size > 100 for p in paths)
+
+
+def test_title_based_book_detection_and_stub_intro_ignore(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import app.database as db_mod
+    import app.main as main_mod
+    from app.book_structure import detect_stub_intro_chapters, infer_volumes_from_titles
+
+    # 1. Title-based carry-forward book detection
+    inferred = infer_volumes_from_titles([
+        "Book 1: Prologue",
+        "Chapter 1: Awakening",
+        "Chapter 2: Training",
+        "Book 2: Rising Storm",
+        "Chapter 55: Departure",
+    ])
+    assert inferred == ["Book 1", "Book 1", "Book 1", "Book 2", "Book 2"]
+
+    # 2. Stubbed intro detection via numbering gap (Ch 1-4 -> Ch 62)
+    gap_chapters = [
+        {"id": 1, "title": "Chapter 1: Intro", "downloaded": 0, "ignored": 0, "removed_upstream": 0},
+        {"id": 2, "title": "Chapter 2: Sample", "downloaded": 0, "ignored": 0, "removed_upstream": 0},
+        {"id": 3, "title": "Chapter 3: Preview", "downloaded": 0, "ignored": 0, "removed_upstream": 0},
+        {"id": 4, "title": "Chapter 62: Book 2 Begins", "downloaded": 0, "ignored": 0, "removed_upstream": 0},
+        {"id": 5, "title": "Chapter 63: Next", "downloaded": 0, "ignored": 0, "removed_upstream": 0},
+    ]
+    det = detect_stub_intro_chapters({"title": "Stubbed Story", "tags": "", "description": ""}, gap_chapters)
+    assert det["chapter_ids"] == [1, 2, 3]
+    assert "3 to 62" in det["reason"]
+
+    # 3. Locally archived chapters (downloaded=1, removed_upstream=1) must NEVER be flagged as stub intros
+    gap_chapters[0]["downloaded"] = 1
+    gap_chapters[0]["removed_upstream"] = 1
+    det2 = detect_stub_intro_chapters({"title": "Stubbed Story", "tags": "", "description": ""}, gap_chapters)
+    assert det2["chapter_ids"] == [2, 3]
+
+    # 4. End-to-end API: enabling ignore_stub_intro_chapters in per-book settings ignores detected intros
+    db_file = tmp_path / "stub_intros.db"
+    init_db(db_file)
+    monkeypatch.setattr(db_mod, "DB_PATH", db_file)
+
+    with db_session(db_file) as conn:
+        bid = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, created_at)
+            VALUES ('https://www.royalroad.com/fiction/555/stub-test', 'RoyalRoad', 'Stub Test', 'Author', '2026-01-01T00:00:00Z')
+            """
+        ).lastrowid
+        for order, title in enumerate(
+            [
+                "Prologue",
+                "Chapter 1: First",
+                "Book 1 Stubbed — Now on Kindle Unlimited!",
+                "Chapter 55: Book 2 Start",
+                "Chapter 56: Continuing",
+            ],
+            start=1,
+        ):
+            conn.execute(
+                """
+                INSERT INTO chapters (book_id, source_url, title, chapter_order, created_at)
+                VALUES (?, ?, ?, ?, '2026-01-01T00:00:00Z')
+                """,
+                (bid, f"https://www.royalroad.com/fiction/555/stub-test/chapter/{order}", title, order),
+            )
+
+    with TestClient(main_mod.app) as client:
+        b = client.get(f"/api/books/{bid}").json()
+        assert b["stub_intro_count"] == 3
+        assert b["stub_intro_unignored_count"] == 3
+
+        # Toggle per-book setting on -> immediately ignores those 3 stub intro chapters
+        r = client.patch(
+            f"/api/books/{bid}",
+            json={"book_settings": {"ignore_stub_intro_chapters": "true"}},
+        )
+        assert r.status_code == 200
+        assert r.json()["stub_intro_unignored_count"] == 0
+        assert r.json()["ignored_chapters"] == 3
+
+
+

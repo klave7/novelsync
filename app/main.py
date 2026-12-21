@@ -16,6 +16,11 @@ import httpx
 from PIL import Image
 from starlette.background import BackgroundTask
 
+from app.book_structure import (
+    detect_stub_intro_chapters,
+    infer_volumes_from_titles,
+    summarize_volumes,
+)
 from app.cleaner import clean_chapter_html
 from app.config import BOOK_OVERRIDE_KEYS, COVERS_DIR, DATA_DIR, DB_PATH, ERROR_LOGS_DIR, STATIC_DIR
 from app.database import (
@@ -51,6 +56,7 @@ from app.scheduler import sync_scheduler
 from app.sync_engine import (
     add_book_from_url,
     apply_auto_ignore_to_book,
+    apply_stub_intro_ignore,
     download_cover,
     rebuild_book_epub,
     refetch_chapters,
@@ -106,6 +112,27 @@ def _enrich_book(conn, row) -> Dict[str, Any]:
         auto_sync=bool(book.get("auto_sync")),
         completed=bool(book.get("completed")),
         sync_time=book.get("sync_time") or "",
+    )
+    ch_meta_rows = conn.execute(
+        """
+        SELECT id, title, volume_title, chapter_order, downloaded, ignored, removed_upstream
+        FROM chapters WHERE book_id = ?
+        ORDER BY chapter_order ASC, id ASC
+        """,
+        (book["id"],),
+    ).fetchall()
+    ch_meta = [dict(r) for r in ch_meta_rows]
+    if ch_meta and not any((c.get("volume_title") or "").strip() for c in ch_meta):
+        inferred = infer_volumes_from_titles([c.get("title") or "" for c in ch_meta])
+        for c, vt in zip(ch_meta, inferred):
+            c["volume_title"] = vt
+    book["detected_volumes"] = summarize_volumes(ch_meta)
+    stub_info = detect_stub_intro_chapters(book, ch_meta)
+    book["stub_intro_chapter_ids"] = stub_info["chapter_ids"]
+    book["stub_intro_count"] = len(stub_info["chapter_ids"])
+    book["stub_intro_reason"] = stub_info["reason"]
+    book["stub_intro_unignored_count"] = sum(
+        1 for c in ch_meta if c["id"] in set(stub_info["chapter_ids"]) and not c["ignored"]
     )
     return book
 
@@ -246,6 +273,15 @@ async def update_book(book_id: int, req: UpdateBookRequest) -> Dict[str, Any]:
 
     if schedule_changed:
         sync_scheduler.reload_schedule()
+
+    if req.book_settings and str(req.book_settings.get("ignore_stub_intro_chapters") or "").lower() == "true":
+        stub_res = apply_stub_intro_ignore(book_id)
+        if stub_res["ignored_count"] > 0:
+            add_log(
+                f"Auto-ignored {stub_res['ignored_count']} stubbed intro chapter(s) ({stub_res['reason']}).",
+                level="info",
+                book_id=book_id,
+            )
 
     with db_session() as conn:
         updated = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
@@ -464,7 +500,7 @@ def list_chapters(
             raise HTTPException(status_code=404, detail="Book not found")
 
         query = (
-            "SELECT id, book_id, remote_id, source_url, title, chapter_order, "
+            "SELECT id, book_id, remote_id, source_url, title, volume_title, chapter_order, "
             "word_count, downloaded, ignored, removed_upstream, published_at, downloaded_at "
             "FROM chapters WHERE book_id = ?"
         )
@@ -581,6 +617,29 @@ def trigger_apply_auto_ignore(book_id: int) -> Dict[str, Any]:
             book_id=book_id,
         )
     return {"ignored_count": ignored_count, "epub_rebuilt": rebuilt}
+
+
+@app.post("/api/books/{book_id}/chapters/ignore-stub-intros")
+def trigger_ignore_stub_intros(book_id: int) -> Dict[str, Any]:
+    try:
+        res = apply_stub_intro_ignore(book_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    rebuilt = False
+    if res["ignored_count"] > 0 and get_setting("auto_rebuild_on_ignore").lower() == "true":
+        rebuilt = rebuild_book_epub(book_id) is not None
+    if res["ignored_count"] > 0:
+        add_log(
+            f"Ignored {res['ignored_count']} detected stubbed intro chapter(s) ({res['reason']}).",
+            level="info",
+            book_id=book_id,
+        )
+    return {
+        "ignored_count": res["ignored_count"],
+        "reason": res["reason"],
+        "epub_rebuilt": rebuilt,
+    }
 
 
 # --- Settings, Logs, Status ---

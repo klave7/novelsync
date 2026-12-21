@@ -39,6 +39,8 @@ DEFAULT_SETTINGS = {
     "custom_remove_selectors": "",
     "custom_regex_removals": "",
     "auto_rebuild_on_ignore": "true",
+    "split_by_book": "false",
+    "ignore_stub_intro_chapters": "false",
     "auto_ignore_enabled": "false",
     "auto_ignore_patterns": (
         "\\bannouncement\\b\n"
@@ -94,6 +96,8 @@ BOOK_OVERRIDE_KEYS = {
     "chapter_range_start",
     "chapter_range_end",
     "split_every_n_chapters",
+    "split_by_book",
+    "ignore_stub_intro_chapters",
 }
 
 

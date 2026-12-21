@@ -23,6 +23,7 @@ class ChapterRef:
     title: str
     remote_id: str = ""
     published_at: str = ""
+    volume_title: str = ""
 
 
 @dataclass
