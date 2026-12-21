@@ -9,7 +9,31 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ebooklib import epub
 
+from app.book_structure import EXPLICIT_BOOK_RE, _parse_book_token
 from app.config import EPUB_HASHES_DIR
+
+PART_NUM_RE = re.compile(r"\bPart\s*0*(\d+)\b", re.IGNORECASE)
+
+
+def _resolve_series_index(volume_label: str, volume_num: Optional[int]) -> str:
+    """
+    Determine the numeric series index for a split EPUB:
+    - 'Book 4: Nightmares' -> '4'
+    - 'Book 4 - Part 02'   -> '4.2'
+    - Fallback             -> str(volume_num) (e.g. '1', '2', '3')
+    """
+    if volume_label:
+        m = EXPLICIT_BOOK_RE.search(volume_label)
+        if m:
+            bnum = _parse_book_token(m.group(2))
+            if bnum is not None:
+                pm = PART_NUM_RE.search(volume_label)
+                if pm:
+                    return f"{bnum}.{int(pm.group(1))}"
+                return str(bnum)
+    if volume_num is not None:
+        return str(volume_num)
+    return ""
 
 INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -163,6 +187,42 @@ def _write_single_epub(
     ebook.set_title(display_title)
     ebook.set_language(language)
     ebook.add_author(book["author"] or "Unknown")
+
+    # Series metadata for split EPUBs (both Calibre/EPUB2 and EPUB3 belongs-to-collection)
+    if volume_num is not None or volume_label:
+        series_name = (book.get("title") or "").strip()
+        series_index = _resolve_series_index(volume_label, volume_num)
+        if series_name and series_index:
+            ebook.add_metadata(
+                None,
+                "meta",
+                "",
+                {"name": "calibre:series", "content": series_name},
+            )
+            ebook.add_metadata(
+                None,
+                "meta",
+                "",
+                {"name": "calibre:series_index", "content": series_index},
+            )
+            ebook.add_metadata(
+                None,
+                "meta",
+                series_name,
+                {"property": "belongs-to-collection", "id": "series-collection"},
+            )
+            ebook.add_metadata(
+                None,
+                "meta",
+                "series",
+                {"refines": "#series-collection", "property": "collection-type"},
+            )
+            ebook.add_metadata(
+                None,
+                "meta",
+                series_index,
+                {"refines": "#series-collection", "property": "group-position"},
+            )
 
     if book.get("description"):
         ebook.add_metadata("DC", "description", book["description"])
@@ -338,6 +398,9 @@ def _compute_volume_fingerprint(
         "volume_num": volume_num,
         "volume_total": volume_total,
         "volume_label": volume_label,
+        "series_index": _resolve_series_index(volume_label, volume_num)
+        if (volume_num is not None or volume_label)
+        else "",
     }
     h.update(json.dumps(header, sort_keys=True).encode("utf-8"))
     for ch in chapters:

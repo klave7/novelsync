@@ -1204,6 +1204,20 @@ def test_immutable_volumes_combinable_split_and_hold_epub_updates(tmp_path, monk
         "Steady Progress - Book 2.epub",
     ]
 
+    # Verify Series metadata (both Calibre/EPUB2 and EPUB3 belongs-to-collection) in content.opf
+    with zipfile.ZipFile(paths1[0], "r") as zf:
+        opf0 = zf.read("EPUB/content.opf").decode("utf-8")
+        assert 'name="calibre:series" content="Steady Progress"' in opf0
+        assert 'name="calibre:series_index" content="1.1"' in opf0
+        assert 'property="belongs-to-collection"' in opf0
+        assert ">1.1<" in opf0
+    with zipfile.ZipFile(paths1[1], "r") as zf:
+        opf1 = zf.read("EPUB/content.opf").decode("utf-8")
+        assert 'name="calibre:series_index" content="1.2"' in opf1
+    with zipfile.ZipFile(paths1[2], "r") as zf:
+        opf2 = zf.read("EPUB/content.opf").decode("utf-8")
+        assert 'name="calibre:series_index" content="2"' in opf2
+
     # Set an older mtime on Book 1 Part 01 so we can prove it is NOT rewritten when Book 2 grows
     old_mtime = time.time() - 3600
     os.utime(paths1[0], (old_mtime, old_mtime))
