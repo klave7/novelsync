@@ -1332,6 +1332,70 @@ def test_pause_and_resume_manual_sync_without_affecting_scheduled(tmp_path, monk
         sync_engine.sync_progress.resume_manual_all()
 
 
+def test_rebuild_cleans_up_legacy_root_epub_and_empty_folders(tmp_path):
+    from app.epub_builder import build_epubs, cleanup_book_epubs
+
+    out_dir = tmp_path / "out"
+    hash_dir = tmp_path / "hashes"
+    out_dir.mkdir()
+
+    # Simulate a pre-existing single EPUB in the root output dir (before hash tracking existed)
+    legacy_root_epub = out_dir / "Wanderer.epub"
+    legacy_root_epub.write_bytes(b"old-epub-bytes")
+
+    book = {
+        "id": 505,
+        "title": "Wanderer",
+        "author": "Jane Doe",
+        "source_url": "https://example.com/wanderer",
+        "description": "Desc",
+        "tags": "Fantasy",
+        "cover_path": "",
+        "epub_path": str(legacy_root_epub),
+    }
+    chapters = [
+        {"title": f"Chapter {i}", "chapter_order": i, "content_html": f"<p>Ch {i}</p>"}
+        for i in range(1, 5)
+    ]
+
+    # Rebuild into author_folder + split every 2 chapters -> legacy root EPUB must be removed
+    paths = build_epubs(
+        book,
+        chapters,
+        output_dir=str(out_dir),
+        layout="author_folder",
+        epub_options={"split_every_n_chapters": 2},
+        hash_dir=hash_dir,
+        force_rewrite=True,
+    )
+    assert not legacy_root_epub.exists()
+    assert [p.relative_to(out_dir).as_posix() for p in paths] == [
+        "Jane Doe/Wanderer - Chapters 1 - 2.epub",
+        "Jane Doe/Wanderer - Chapters 3 - 4.epub",
+    ]
+    assert all(p.is_file() for p in paths)
+
+    # Switch back to flat single EPUB -> old split EPUBs AND empty author folder must be removed
+    book["epub_path"] = str(paths[0])
+    paths_flat = build_epubs(
+        book,
+        chapters,
+        output_dir=str(out_dir),
+        layout="flat",
+        epub_options={"split_every_n_chapters": 0},
+        hash_dir=hash_dir,
+        force_rewrite=True,
+    )
+    assert len(paths_flat) == 1
+    assert paths_flat[0] == out_dir / "Wanderer.epub"
+    assert not (out_dir / "Jane Doe").exists()
+
+    # cleanup_book_epubs removes the remaining EPUB cleanly
+    removed = cleanup_book_epubs(505, epub_path=str(paths_flat[0]), output_dir=str(out_dir), hash_dir=hash_dir)
+    assert removed == 1
+    assert not paths_flat[0].exists()
+
+
 
 
 

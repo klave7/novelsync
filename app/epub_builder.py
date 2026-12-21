@@ -450,6 +450,72 @@ def _save_hash_map(book_id: Any, hash_dir: Path, mapping: Dict[str, str]) -> Non
         pass
 
 
+def _remove_stale_epub_and_empty_dirs(old_path: Path, output_root: Optional[Path] = None) -> None:
+    """Remove an obsolete EPUB file and prune any empty book/author subfolders under output_root."""
+    try:
+        old_path.unlink(missing_ok=True)
+    except OSError:
+        return
+
+    if output_root is None:
+        return
+    try:
+        root_resolved = output_root.resolve()
+        parent = old_path.parent.resolve()
+    except OSError:
+        return
+
+    while parent != root_resolved and root_resolved in parent.parents:
+        try:
+            entries = list(parent.iterdir())
+        except OSError:
+            break
+        # If only a cover sidecar remains with no EPUBs/subfolders, remove the orphaned sidecar too
+        if entries and all(p.is_file() and p.name in ("cover.jpg", "cover.png") for p in entries):
+            for p in entries:
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            entries = []
+        if not entries:
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+        else:
+            break
+
+
+def cleanup_book_epubs(
+    book_id: Any,
+    epub_path: str = "",
+    output_dir: str = "",
+    hash_dir: Optional[Path] = None,
+) -> int:
+    """Delete all generated EPUB files (including all split volumes) for a book."""
+    active_hash_dir = hash_dir or EPUB_HASHES_DIR
+    stored_hashes = _load_hash_map(book_id, active_hash_dir)
+    candidates = set(stored_hashes.keys())
+    if epub_path:
+        candidates.add(epub_path)
+
+    output_root = Path(output_dir) if output_dir else None
+    removed = 0
+    for path_str in candidates:
+        p = Path(path_str)
+        if p.is_file():
+            _remove_stale_epub_and_empty_dirs(p, output_root=output_root)
+            removed += 1
+
+    try:
+        (active_hash_dir / f"book_{book_id}.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+    return removed
+
+
 def build_epubs(
     book: Dict[str, Any],
     chapters: List[Dict[str, Any]],
@@ -574,14 +640,18 @@ def build_epubs(
         new_hashes[str(written)] = fp
         paths.append(written)
 
-    # Clean up stale previous split filenames (e.g. when 'Chapters 51 - 60.epub' grows to 'Chapters 51 - 61.epub')
+    # Clean up stale previous EPUBs (e.g. when switching layout from flat -> author folder,
+    # enabling splitting, or when 'Chapters 51 - 60.epub' grows to 'Chapters 51 - 61.epub').
+    # Also include book['epub_path'] so pre-hash-tracking single EPUBs are cleaned up too.
     current_keys = set(new_hashes.keys())
-    for old_key in stored_hashes:
+    stale_candidates = set(stored_hashes.keys())
+    prev_epub_path = str(book.get("epub_path") or "").strip()
+    if prev_epub_path:
+        stale_candidates.add(prev_epub_path)
+    output_root = Path(output_dir)
+    for old_key in stale_candidates:
         if old_key not in current_keys:
-            try:
-                Path(old_key).unlink(missing_ok=True)
-            except OSError:
-                pass
+            _remove_stale_epub_and_empty_dirs(Path(old_key), output_root=output_root)
 
     if new_hashes != stored_hashes:
         _save_hash_map(book["id"], active_hash_dir, new_hashes)

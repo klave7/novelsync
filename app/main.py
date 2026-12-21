@@ -23,6 +23,7 @@ from app.book_structure import (
     summarize_volumes,
 )
 from app.cleaner import clean_chapter_html
+from app.epub_builder import cleanup_book_epubs
 from app.flaresolverr import flaresolverr
 from app.config import BOOK_OVERRIDE_KEYS, COVERS_DIR, DATA_DIR, DB_PATH, ERROR_LOGS_DIR, STATIC_DIR
 from app.database import (
@@ -375,11 +376,12 @@ def delete_book(
         except OSError:
             pass
 
-    if delete_epub and book.get("epub_path"):
-        try:
-            Path(book["epub_path"]).unlink(missing_ok=True)
-        except OSError:
-            pass
+    if delete_epub:
+        cleanup_book_epubs(
+            book_id,
+            epub_path=book.get("epub_path") or "",
+            output_dir=get_setting("output_dir") or "",
+        )
 
     sync_scheduler.reload_schedule()
     add_log(f"Removed '{book['title']}' from library.", level="info")
