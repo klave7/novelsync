@@ -1,4 +1,6 @@
+import hashlib
 import html
+import json
 import os
 import re
 import shutil
@@ -6,6 +8,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ebooklib import epub
+
+from app.config import EPUB_HASHES_DIR
 
 INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -300,22 +304,94 @@ def _write_single_epub(
     return target_path
 
 
+def _compute_volume_fingerprint(
+    book: Dict[str, Any],
+    chapters: List[Dict[str, Any]],
+    epub_options: Dict[str, Any],
+    volume_num: Optional[int],
+    volume_total: Optional[int],
+    volume_label: str,
+) -> str:
+    """Deterministic SHA-256 fingerprint of an EPUB's contents & metadata."""
+    h = hashlib.sha256()
+    cover_sig = ""
+    cover_path_str = book.get("cover_path") or ""
+    if bool(epub_options.get("include_cover", True)) and cover_path_str:
+        cp = Path(cover_path_str)
+        if cp.is_file():
+            st = cp.stat()
+            cover_sig = f"{cp.name}:{st.st_size}:{int(st.st_mtime)}"
+
+    header = {
+        "title": book.get("title", ""),
+        "author": book.get("author", ""),
+        "description": book.get("description", ""),
+        "tags": book.get("tags", ""),
+        "source_url": book.get("source_url", ""),
+        "cover": cover_sig,
+        "include_info_page": bool(epub_options.get("include_info_page", True)),
+        "include_cover": bool(epub_options.get("include_cover", True)),
+        "epub_language": str(epub_options.get("epub_language") or "en"),
+        "custom_css": str(epub_options.get("custom_css") or ""),
+        "volume_num": volume_num,
+        "volume_total": volume_total,
+        "volume_label": volume_label,
+    }
+    h.update(json.dumps(header, sort_keys=True).encode("utf-8"))
+    for ch in chapters:
+        h.update(b"\x00")
+        h.update(str(ch.get("title") or "").encode("utf-8"))
+        h.update(b"\x01")
+        h.update(str(ch.get("content_html") or "").encode("utf-8"))
+    return h.hexdigest()
+
+
+def _load_hash_map(book_id: Any, hash_dir: Path) -> Dict[str, str]:
+    path = hash_dir / f"book_{book_id}.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_hash_map(book_id: Any, hash_dir: Path, mapping: Dict[str, str]) -> None:
+    try:
+        hash_dir.mkdir(parents=True, exist_ok=True)
+        path = hash_dir / f"book_{book_id}.json"
+        path.write_text(json.dumps(mapping, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def build_epubs(
     book: Dict[str, Any],
     chapters: List[Dict[str, Any]],
     output_dir: str,
     layout: str = "flat",
     epub_options: Optional[Dict[str, Any]] = None,
+    hash_dir: Optional[Path] = None,
+    force_rewrite: bool = False,
 ) -> List[Path]:
     """
-    Generate one EPUB (or multiple EPUBs when split_by_book=True or split_every_n_chapters > 0).
-    Returns the list of generated EPUB paths.
+    Generate one EPUB (or multiple EPUBs when split_by_book=True and/or split_every_n_chapters > 0).
+    Skips rewriting any existing volume EPUB whose content fingerprint hasn't changed (unless
+    force_rewrite=True), so BookOrbit doesn't reset progress on completed volumes.
+    Returns the list of generated/verified EPUB paths.
     """
     opts = epub_options or {}
     split_by_book = bool(opts.get("split_by_book", False))
+    try:
+        split_n = int(opts.get("split_every_n_chapters") or 0)
+    except (ValueError, TypeError):
+        split_n = 0
+
+    # Build list of (volume_label, volume_num, volume_total, vol_chapters) specs
+    specs: List[Tuple[str, Optional[int], Optional[int], List[Dict[str, Any]]]] = []
 
     if split_by_book and chapters:
-        # Group chapters in reading order by detected volume_title
         first_labeled = next(
             ((ch.get("volume_title") or "").strip() for ch in chapters if (ch.get("volume_title") or "").strip()),
             "",
@@ -334,55 +410,79 @@ def build_epubs(
                 group_map[current_label].append(ch)
 
             if len(ordered_groups) >= 2:
-                total_vols = len(ordered_groups)
-                paths: List[Path] = []
-                for vol_idx, (vol_label, vol_chapters) in enumerate(ordered_groups, start=1):
-                    paths.append(
-                        _write_single_epub(
-                            book,
-                            vol_chapters,
-                            output_dir=output_dir,
-                            layout=layout,
-                            epub_options=opts,
-                            volume_num=vol_idx,
-                            volume_total=total_vols,
-                            volume_label=vol_label,
-                        )
-                    )
-                return paths
+                # If split_n is also set, sub-split any individual book that exceeds split_n chapters
+                expanded: List[Tuple[str, List[Dict[str, Any]]]] = []
+                for vol_label, vol_chapters in ordered_groups:
+                    if split_n > 0 and len(vol_chapters) > split_n:
+                        sub_chunks = [
+                            vol_chapters[i : i + split_n]
+                            for i in range(0, len(vol_chapters), split_n)
+                        ]
+                        for part_idx, sub_chunk in enumerate(sub_chunks, start=1):
+                            expanded.append((f"{vol_label} - Part {part_idx:02d}", sub_chunk))
+                    else:
+                        expanded.append((vol_label, vol_chapters))
+                total_vols = len(expanded)
+                for vol_idx, (vol_label, vol_chapters) in enumerate(expanded, start=1):
+                    specs.append((vol_label, vol_idx, total_vols, vol_chapters))
 
-    try:
-        split_n = int(opts.get("split_every_n_chapters") or 0)
-    except (ValueError, TypeError):
-        split_n = 0
+    if not specs:
+        if split_n > 0 and len(chapters) > split_n:
+            chunks = [chapters[i : i + split_n] for i in range(0, len(chapters), split_n)]
+            total_vols = len(chunks)
+            for vol_idx, chunk in enumerate(chunks, start=1):
+                specs.append(("", vol_idx, total_vols, chunk))
+        else:
+            specs.append(("", None, None, chapters))
 
-    if split_n > 0 and len(chapters) > split_n:
-        chunks = [chapters[i : i + split_n] for i in range(0, len(chapters), split_n)]
-        total_vols = len(chunks)
-        paths = []
-        for vol_idx, chunk in enumerate(chunks, start=1):
-            paths.append(
-                _write_single_epub(
-                    book,
-                    chunk,
-                    output_dir=output_dir,
-                    layout=layout,
-                    epub_options=opts,
-                    volume_num=vol_idx,
-                    volume_total=total_vols,
-                )
-            )
-        return paths
+    active_hash_dir = hash_dir or EPUB_HASHES_DIR
+    stored_hashes = _load_hash_map(book["id"], active_hash_dir)
+    new_hashes = dict(stored_hashes)
+    custom_filename = str(opts.get("custom_filename") or "")
 
-    return [
-        _write_single_epub(
+    paths: List[Path] = []
+    for vol_label, vol_num, vol_total, vol_chapters in specs:
+        target_path = resolve_epub_path(
+            output_dir,
+            layout,
+            book["title"],
+            book["author"],
+            custom_filename=custom_filename,
+            volume_num=vol_num,
+            volume_label=vol_label,
+        )
+        # Note: exclude vol_total from fingerprint when volume is unchanged so adding Book 3
+        # doesn't unnecessarily rewrite Book 1 and Book 2 on disk!
+        fp = _compute_volume_fingerprint(
             book,
-            chapters,
+            vol_chapters,
+            opts,
+            volume_num=vol_num,
+            volume_total=None,
+            volume_label=vol_label,
+        )
+        key = str(target_path)
+        if not force_rewrite and target_path.is_file() and stored_hashes.get(key) == fp:
+            paths.append(target_path)
+            continue
+
+        written = _write_single_epub(
+            book,
+            vol_chapters,
             output_dir=output_dir,
             layout=layout,
             epub_options=opts,
+            volume_num=vol_num,
+            volume_total=vol_total,
+            volume_label=vol_label,
         )
-    ]
+        new_hashes[str(written)] = fp
+        paths.append(written)
+
+    if new_hashes != stored_hashes:
+        _save_hash_map(book["id"], active_hash_dir, new_hashes)
+
+    return paths
 
 
 def build_epub(

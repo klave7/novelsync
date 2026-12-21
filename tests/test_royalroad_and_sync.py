@@ -1161,5 +1161,97 @@ def test_stub_intro_no_false_positives_on_live_books():
     assert res_full["chapter_ids"] == []
 
 
+def test_immutable_volumes_combinable_split_and_hold_epub_updates(tmp_path, monkeypatch):
+    import asyncio
+    import os
+    import time
+    from app.epub_builder import build_epubs
+    import app.sync_engine as sync_engine
+
+    out_dir = tmp_path / "out"
+    hash_dir = tmp_path / "hashes"
+    book = {
+        "id": 77,
+        "title": "Steady Progress",
+        "author": "Author",
+        "source_url": "https://www.royalroad.com/fiction/777/steady-progress",
+        "description": "Desc",
+        "tags": "Fantasy",
+        "cover_path": "",
+    }
+    # Book 1 has 3 chapters, Book 2 has 1 chapter; split_by_book=True + split_every_n_chapters=2
+    # -> Book 1 - Part 01 (2 ch), Book 1 - Part 02 (1 ch), Book 2 (1 ch)
+    chapters = [
+        {"title": "Ch 1", "volume_title": "Book 1", "content_html": "<p>One</p>"},
+        {"title": "Ch 2", "volume_title": "Book 1", "content_html": "<p>Two</p>"},
+        {"title": "Ch 3", "volume_title": "Book 1", "content_html": "<p>Three</p>"},
+        {"title": "Ch 4", "volume_title": "Book 2", "content_html": "<p>Four</p>"},
+    ]
+    paths1 = build_epubs(
+        book,
+        chapters,
+        output_dir=str(out_dir),
+        layout="flat",
+        epub_options={"split_by_book": True, "split_every_n_chapters": 2},
+        hash_dir=hash_dir,
+    )
+    assert [p.name for p in paths1] == [
+        "Steady Progress - Book 1 - Part 01.epub",
+        "Steady Progress - Book 1 - Part 02.epub",
+        "Steady Progress - Book 2.epub",
+    ]
+
+    # Set an older mtime on Book 1 Part 01 so we can prove it is NOT rewritten when Book 2 grows
+    old_mtime = time.time() - 3600
+    os.utime(paths1[0], (old_mtime, old_mtime))
+    mtime_before = paths1[0].stat().st_mtime_ns
+
+    # Add a new chapter to Book 2 and rebuild (force_rewrite=False)
+    chapters.append({"title": "Ch 5", "volume_title": "Book 2", "content_html": "<p>Five</p>"})
+    paths2 = build_epubs(
+        book,
+        chapters,
+        output_dir=str(out_dir),
+        layout="flat",
+        epub_options={"split_by_book": True, "split_every_n_chapters": 2},
+        hash_dir=hash_dir,
+        force_rewrite=False,
+    )
+    assert paths2[0].stat().st_mtime_ns == mtime_before  # Book 1 Part 01 untouched!
+    assert paths2[2].stat().st_mtime_ns > mtime_before   # Book 2 updated!
+
+    # Test hold_epub_updates: sync downloads chapters into SQLite without writing EPUB
+    db_file = tmp_path / "hold.db"
+    hold_out = tmp_path / "hold_out"
+    init_db(db_file)
+    update_settings({"output_dir": str(hold_out), "request_delay_ms": "10"}, db_path=db_file)
+
+    with db_session(db_file) as conn:
+        bid = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, settings_json, created_at)
+            VALUES (?, 'RoyalRoad', 'Super Supportive', 'Sleyca', '{"hold_epub_updates": "true"}', '2026-01-01T00:00:00Z')
+            """,
+            (SAMPLE_BOOK_URL,),
+        ).lastrowid
+
+    async def fake_fetch(_client, url: str):
+        if "/chapter/" not in url:
+            return 200, SAMPLE_FICTION_HTML
+        return 200, SAMPLE_CHAPTER_HTML
+
+    monkeypatch.setattr(sync_engine, "fetch_html", fake_fetch)
+    res = asyncio.run(sync_engine.sync_book(bid, db_path=db_file, schedule_retries=False))
+    assert res["status"] == "ok"
+    assert res["downloaded"] > 0
+    assert res["epub_built"] is False
+    assert not list(hold_out.glob("*.epub")) if hold_out.exists() else True
+
+    # Manual rebuild still builds the EPUB on demand
+    built = sync_engine.rebuild_book_epub(bid, db_path=db_file, force_rewrite=True)
+    assert built is not None and built.is_file()
+
+
+
 
 

@@ -113,6 +113,7 @@ def _enrich_book(conn, row) -> Dict[str, Any]:
     book["pending_retry"] = sync_progress.get_retry(book["id"])
     book["book_settings"] = parse_book_overrides(book.get("settings_json"))
     book["effective_settings"] = get_effective_book_settings(book)
+    book["hold_epub_updates"] = str(book["effective_settings"].get("hold_epub_updates", "false")).lower() == "true"
     book["next_sync_at"] = sync_scheduler.next_run_time_for_book(
         book["id"],
         auto_sync=bool(book.get("auto_sync")),
@@ -404,7 +405,7 @@ def trigger_rebuild_epub(
             raise HTTPException(status_code=404, detail="Book not found")
         title = row["title"]
 
-    path = rebuild_book_epub(book_id, reclean=reclean)
+    path = rebuild_book_epub(book_id, reclean=reclean, force_rewrite=True)
     if path is None:
         raise HTTPException(
             status_code=400,

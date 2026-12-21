@@ -257,6 +257,7 @@ function renderLibrary() {
                 <span class="badge badge-site">${escapeHtml(book.site_name)}</span>
                 ${statusBadge}
                 ${autoSyncBadge}
+                ${book.hold_epub_updates ? `<span class="badge badge-amber" title="Syncing chapters to DB only; EPUB updates held while reading">EPUB Held</span>` : ""}
                 ${archivedBadge}
               </div>
               <div class="book-meta-line">
@@ -396,6 +397,7 @@ function renderBookDetail() {
         ${b.next_sync_at ? `<span class="badge badge-muted">Next sync: ${formatDate(b.next_sync_at)}</span>` : ""}
         ${b.archived_chapters > 0 ? `<span class="badge badge-amber">${b.archived_chapters} stub-protected</span>` : ""}
         ${b.detected_volumes && b.detected_volumes.length >= 2 ? `<span class="badge badge-site">${b.detected_volumes.length} books detected</span>` : ""}
+        ${b.hold_epub_updates ? `<span class="badge badge-amber" title="New chapters are archived locally without overwriting the EPUB">EPUB Held</span>` : ""}
         ${b.ignored_chapters > 0 ? `<span class="badge badge-muted">${b.ignored_chapters} ignored</span>` : ""}
       </div>
       ${b.description ? `<div class="detail-desc">${escapeHtml(b.description)}</div>` : ""}

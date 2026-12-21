@@ -264,13 +264,27 @@
             </div>
             <small class="help-text" style="margin-top:-10px; margin-bottom:14px;">Skip early volumes you already bought on Kindle or limit which chapters are downloaded &amp; included in EPUBs.</small>
             <div class="form-group">
+              <label for="bs_hold_epub_updates">Hold EPUB Updates While Reading</label>
+              <select id="bs_hold_epub_updates" class="input" data-tri-key="hold_epub_updates">
+                <option value="">Inherit Global</option>
+                <option value="true">On (Archive chapters only — don't overwrite EPUB)</option>
+                <option value="false">Off (Update EPUB automatically on sync)</option>
+              </select>
+              <small class="help-text">Keeps your BookOrbit reading percentage from drifting while daily syncs continue archiving new chapters safely. Click <strong>Rebuild EPUB</strong> when you're ready to update.</small>
+            </div>
+            <div class="form-group">
               <label for="bs_split_by_book">Output Individual EPUB per Detected Book / Volume</label>
               <select id="bs_split_by_book" class="input" data-tri-key="split_by_book">
                 <option value="">Inherit Global</option>
                 <option value="true">On (One EPUB per Book/Volume)</option>
                 <option value="false">Off (Single combined EPUB)</option>
               </select>
-              <small class="help-text" id="bs_detected_volumes_info">Uses RoyalRoad's built-in Book/Volume structure or chapter title naming (e.g. Book 1, Vol. 2).</small>
+              <small class="help-text" id="bs_detected_volumes_info">Uses RoyalRoad's built-in Book/Volume structure or chapter title naming (e.g. Book 1, Vol. 2). Completed volumes are never rewritten once unchanged.</small>
+            </div>
+            <div class="form-group">
+              <label for="bs_split_every_n_chapters">Split EPUB Every N Chapters (0 = off)</label>
+              <input type="number" id="bs_split_every_n_chapters" class="input" min="0" step="1" placeholder="0 (e.g. 40 or 50 chapters per volume)" />
+              <small class="help-text">Adjust N to any chapter count. Works on its own (<code>Vol 01, Vol 02…</code>) or combined with Split by Book (sub-splits books longer than N into <code>Part 01, Part 02…</code>). Unchanged volumes stay untouched on disk.</small>
             </div>
             <div class="form-group">
               <label for="bs_ignore_stub_intro_chapters">Ignore Stubbed Book Intro / Preview Chapters</label>
@@ -280,10 +294,6 @@
                 <option value="false">Off (Keep preview chapters)</option>
               </select>
               <small class="help-text" id="bs_stub_intro_info">Detects leftover Book 1 preview/sample chapters before a stub notice or large chapter numbering gap.</small>
-            </div>
-            <div class="form-group">
-              <label for="bs_split_every_n_chapters">Split EPUB Every N Chapters (0 = off; ignored if Split by Book is active)</label>
-              <input type="number" id="bs_split_every_n_chapters" class="input" min="0" step="10" placeholder="0 (single EPUB, e.g. 200 for Vol 01, Vol 02...)" />
             </div>
           </div>
 

@@ -469,6 +469,7 @@ def rebuild_book_epub(
     book_id: int,
     db_path: Optional[Path] = None,
     reclean: bool = False,
+    force_rewrite: bool = False,
 ) -> Optional[Path]:
     """Rebuild the EPUB for a book from all downloaded, non-ignored chapters."""
     global_settings = get_all_settings(db_path)
@@ -539,6 +540,7 @@ def rebuild_book_epub(
         output_dir=output_dir,
         layout=layout,
         epub_options=epub_options,
+        force_rewrite=force_rewrite,
     )
     epub_path = epub_paths[0]
 
@@ -1127,13 +1129,16 @@ async def _run_sync_book_locked(
                         await asyncio.sleep(delay_sec * jitter)
 
             # Rebuild EPUB if we downloaded new chapters OR no EPUB file exists on disk yet
+            # (unless 'hold_epub_updates' is enabled for this book while reading in BookOrbit)
+            hold_epub = _bool_opt(effective, "hold_epub_updates", False)
             current_epub = book.get("epub_path") or ""
-            need_rebuild = downloaded_now > 0 or (
-                not was_cancelled and (not current_epub or not Path(current_epub).is_file())
+            need_rebuild = (not hold_epub) and (
+                downloaded_now > 0
+                or (not was_cancelled and (not current_epub or not Path(current_epub).is_file()))
             )
             if need_rebuild:
                 sync_progress.set_progress(book_id, "building", 0, 0, "Building EPUB...")
-                built_path = rebuild_book_epub(book_id, db_path=db_path)
+                built_path = rebuild_book_epub(book_id, db_path=db_path, force_rewrite=False)
                 epub_built = built_path is not None
 
             if was_cancelled:
@@ -1165,7 +1170,13 @@ async def _run_sync_book_locked(
                 )
 
             if downloaded_now > 0:
-                ok_msg = f"'{book['title']}': downloaded {downloaded_now} new chapter(s) and updated EPUB."
+                if hold_epub:
+                    ok_msg = (
+                        f"'{book['title']}': archived {downloaded_now} new chapter(s) "
+                        "(EPUB updates held while reading — click Rebuild EPUB when ready)."
+                    )
+                else:
+                    ok_msg = f"'{book['title']}': downloaded {downloaded_now} new chapter(s) and updated EPUB."
                 add_log(
                     ok_msg,
                     level="info",

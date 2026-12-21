@@ -8,6 +8,7 @@ DB_PATH = DATA_DIR / "booksync.db"
 LEGACY_DB_PATH = DATA_DIR / "novelorbit.db"
 COVERS_DIR = DATA_DIR / "covers"
 ERROR_LOGS_DIR = DATA_DIR / "error_logs"
+EPUB_HASHES_DIR = DATA_DIR / "epub_hashes"
 # Optional FlareSolverr endpoint (e.g. http://flaresolverr:8191) used to bypass Cloudflare challenges.
 FLARESOLVERR_URL = os.environ.get("FLARESOLVERR_URL", "").rstrip("/")
 FLARESOLVERR_TIMEOUT_MS = int(os.environ.get("FLARESOLVERR_TIMEOUT_MS", "120000"))
@@ -41,6 +42,7 @@ DEFAULT_SETTINGS = {
     "auto_rebuild_on_ignore": "true",
     "split_by_book": "false",
     "ignore_stub_intro_chapters": "false",
+    "hold_epub_updates": "false",
     "auto_ignore_enabled": "false",
     "auto_ignore_patterns": (
         "\\bannouncement\\b\n"
@@ -105,6 +107,7 @@ BOOK_OVERRIDE_KEYS = {
     "split_every_n_chapters",
     "split_by_book",
     "ignore_stub_intro_chapters",
+    "hold_epub_updates",
 }
 
 
@@ -112,4 +115,5 @@ def ensure_dirs() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     COVERS_DIR.mkdir(parents=True, exist_ok=True)
     ERROR_LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    EPUB_HASHES_DIR.mkdir(parents=True, exist_ok=True)
     Path(DEFAULT_OUTPUT_DIR).mkdir(parents=True, exist_ok=True)
