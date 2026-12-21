@@ -290,7 +290,7 @@
             <div class="form-group">
               <label for="bs_split_every_n_chapters">Split EPUB Every N Chapters (0 = off)</label>
               <input type="number" id="bs_split_every_n_chapters" class="input" min="0" step="1" placeholder="0 (e.g. 40 or 50 chapters per volume)" />
-              <small class="help-text">Adjust N to any chapter count. Works on its own (<code>Vol 01, Vol 02…</code>) or combined with Split by Book (sub-splits books longer than N into <code>Part 01, Part 02…</code>). Unchanged volumes stay untouched on disk.</small>
+              <small class="help-text">Adjust N to any chapter count. Names splits as <code>Book Title - Chapters X - Y</code> (or <code>Book Title - Book 1 - Chapters X - Y</code> when combined with Split by Book) and cleans up old partial filenames as the latest split grows. Unchanged volumes stay untouched on disk.</small>
             </div>
             <div class="form-group">
               <label for="bs_ignore_stub_intro_chapters">Ignore Stubbed Book Intro / Preview Chapters</label>

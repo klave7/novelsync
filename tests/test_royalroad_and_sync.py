@@ -761,9 +761,9 @@ def test_chapter_range_and_volume_splitting(tmp_path):
         epub_options={"split_every_n_chapters": 2},
     )
     assert len(paths) == 3
-    assert paths[0].name == "Mega Epic - Vol 01.epub"
-    assert paths[1].name == "Mega Epic - Vol 02.epub"
-    assert paths[2].name == "Mega Epic - Vol 03.epub"
+    assert paths[0].name == "Mega Epic - Chapters 1 - 2.epub"
+    assert paths[1].name == "Mega Epic - Chapters 3 - 4.epub"
+    assert paths[2].name == "Mega Epic - Chapters 5 - 5.epub"
     for p in paths:
         assert p.is_file() and p.stat().st_size > 100
 
@@ -1033,8 +1033,8 @@ def test_royalroad_builtin_volumes_and_split_by_book_epubs(tmp_path):
         epub_options={"split_by_book": True},
     )
     assert len(paths) == 2
-    assert paths[0].name == "Arcane Saga - Book 1 The Spark.epub"
-    assert paths[1].name == "Arcane Saga - Book 2 The Flame.epub"
+    assert paths[0].name == "Arcane Saga - Book 1 The Spark - Chapters 1 - 2.epub"
+    assert paths[1].name == "Arcane Saga - Book 2 The Flame - Chapters 3 - 4.epub"
     assert all(p.is_file() and p.stat().st_size > 100 for p in paths)
 
 
@@ -1199,9 +1199,9 @@ def test_immutable_volumes_combinable_split_and_hold_epub_updates(tmp_path, monk
         hash_dir=hash_dir,
     )
     assert [p.name for p in paths1] == [
-        "Steady Progress - Book 1 - Part 01.epub",
-        "Steady Progress - Book 1 - Part 02.epub",
-        "Steady Progress - Book 2.epub",
+        "Steady Progress - Book 1 - Chapters 1 - 2.epub",
+        "Steady Progress - Book 1 - Chapters 3 - 3.epub",
+        "Steady Progress - Book 2 - Chapters 4 - 4.epub",
     ]
 
     # Verify Series metadata (both Calibre/EPUB2 and EPUB3 belongs-to-collection) in content.opf
@@ -1234,8 +1234,10 @@ def test_immutable_volumes_combinable_split_and_hold_epub_updates(tmp_path, monk
         hash_dir=hash_dir,
         force_rewrite=False,
     )
-    assert paths2[0].stat().st_mtime_ns == mtime_before  # Book 1 Part 01 untouched!
-    assert paths2[2].stat().st_mtime_ns > mtime_before   # Book 2 updated!
+    assert paths2[0].stat().st_mtime_ns == mtime_before  # Book 1 Chapters 1 - 2 untouched!
+    assert paths2[2].name == "Steady Progress - Book 2 - Chapters 4 - 5.epub"
+    assert paths2[2].is_file()
+    assert not paths1[2].exists()  # Old 'Chapters 4 - 4.epub' cleaned up automatically!
 
     # Test hold_epub_updates: sync downloads chapters into SQLite without writing EPUB
     db_file = tmp_path / "hold.db"

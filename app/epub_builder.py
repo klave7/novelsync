@@ -15,18 +15,24 @@ from app.config import EPUB_HASHES_DIR
 PART_NUM_RE = re.compile(r"\bPart\s*0*(\d+)\b", re.IGNORECASE)
 
 
-def _resolve_series_index(volume_label: str, volume_num: Optional[int]) -> str:
+def _resolve_series_index(
+    volume_label: str,
+    volume_num: Optional[int],
+    sub_part_num: Optional[int] = None,
+) -> str:
     """
     Determine the numeric series index for a split EPUB:
-    - 'Book 4: Nightmares' -> '4'
-    - 'Book 4 - Part 02'   -> '4.2'
-    - Fallback             -> str(volume_num) (e.g. '1', '2', '3')
+    - 'Book 4: Nightmares - Chapters 101 - 150' -> '4' (or '4.2' if sub_part_num=2)
+    - 'Chapters 1 - 50'                         -> '1' (via volume_num)
+    - Fallback                                  -> str(volume_num)
     """
     if volume_label:
         m = EXPLICIT_BOOK_RE.search(volume_label)
         if m:
             bnum = _parse_book_token(m.group(2))
             if bnum is not None:
+                if sub_part_num is not None:
+                    return f"{bnum}.{sub_part_num}"
                 pm = PART_NUM_RE.search(volume_label)
                 if pm:
                     return f"{bnum}.{int(pm.group(1))}"
@@ -34,6 +40,17 @@ def _resolve_series_index(volume_label: str, volume_num: Optional[int]) -> str:
     if volume_num is not None:
         return str(volume_num)
     return ""
+
+
+def _chapter_range_label(chapters: List[Dict[str, Any]], fallback_start: int = 1) -> str:
+    """Format chapter span as 'Chapters X - Y' using chapter_order when available."""
+    if not chapters:
+        return f"Chapters {fallback_start} - {fallback_start}"
+    first_ord = chapters[0].get("chapter_order")
+    last_ord = chapters[-1].get("chapter_order")
+    start_num = int(first_ord) if first_ord is not None else fallback_start
+    end_num = int(last_ord) if last_ord is not None else (start_num + len(chapters) - 1)
+    return f"Chapters {start_num} - {end_num}"
 
 INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -143,6 +160,7 @@ def _write_single_epub(
     volume_num: Optional[int] = None,
     volume_total: Optional[int] = None,
     volume_label: str = "",
+    sub_part_num: Optional[int] = None,
 ) -> Path:
     """
     Generate a single EPUB (or one book/volume of a split EPUB) atomically.
@@ -158,9 +176,9 @@ def _write_single_epub(
         if volume_label.lower().startswith((book["title"] or "").lower()):
             display_title = volume_label
         else:
-            display_title = f"{book['title']} — {volume_label}"
+            display_title = f"{book['title']} - {volume_label}"
     elif volume_num is not None:
-        display_title = f"{book['title']} — Vol. {volume_num}"
+        display_title = f"{book['title']} - Vol. {volume_num}"
     else:
         display_title = book["title"]
 
@@ -191,7 +209,7 @@ def _write_single_epub(
     # Series metadata for split EPUBs (both Calibre/EPUB2 and EPUB3 belongs-to-collection)
     if volume_num is not None or volume_label:
         series_name = (book.get("title") or "").strip()
-        series_index = _resolve_series_index(volume_label, volume_num)
+        series_index = _resolve_series_index(volume_label, volume_num, sub_part_num=sub_part_num)
         if series_name and series_index:
             ebook.add_metadata(
                 None,
@@ -373,6 +391,7 @@ def _compute_volume_fingerprint(
     volume_num: Optional[int],
     volume_total: Optional[int],
     volume_label: str,
+    sub_part_num: Optional[int] = None,
 ) -> str:
     """Deterministic SHA-256 fingerprint of an EPUB's contents & metadata."""
     h = hashlib.sha256()
@@ -398,7 +417,7 @@ def _compute_volume_fingerprint(
         "volume_num": volume_num,
         "volume_total": volume_total,
         "volume_label": volume_label,
-        "series_index": _resolve_series_index(volume_label, volume_num)
+        "series_index": _resolve_series_index(volume_label, volume_num, sub_part_num=sub_part_num)
         if (volume_num is not None or volume_label)
         else "",
     }
@@ -453,8 +472,8 @@ def build_epubs(
     except (ValueError, TypeError):
         split_n = 0
 
-    # Build list of (volume_label, volume_num, volume_total, vol_chapters) specs
-    specs: List[Tuple[str, Optional[int], Optional[int], List[Dict[str, Any]]]] = []
+    # Build list of (volume_label, volume_num, volume_total, sub_part_num, vol_chapters) specs
+    specs: List[Tuple[str, Optional[int], Optional[int], Optional[int], List[Dict[str, Any]]]] = []
 
     if split_by_book and chapters:
         first_labeled = next(
@@ -476,7 +495,8 @@ def build_epubs(
 
             if len(ordered_groups) >= 2:
                 # If split_n is also set, sub-split any individual book that exceeds split_n chapters
-                expanded: List[Tuple[str, List[Dict[str, Any]]]] = []
+                expanded: List[Tuple[str, Optional[int], List[Dict[str, Any]]]] = []
+                cursor = 1
                 for vol_label, vol_chapters in ordered_groups:
                     if split_n > 0 and len(vol_chapters) > split_n:
                         sub_chunks = [
@@ -484,29 +504,36 @@ def build_epubs(
                             for i in range(0, len(vol_chapters), split_n)
                         ]
                         for part_idx, sub_chunk in enumerate(sub_chunks, start=1):
-                            expanded.append((f"{vol_label} - Part {part_idx:02d}", sub_chunk))
+                            ch_range = _chapter_range_label(sub_chunk, fallback_start=cursor)
+                            expanded.append((f"{vol_label} - {ch_range}", part_idx, sub_chunk))
+                            cursor += len(sub_chunk)
                     else:
-                        expanded.append((vol_label, vol_chapters))
+                        ch_range = _chapter_range_label(vol_chapters, fallback_start=cursor)
+                        expanded.append((f"{vol_label} - {ch_range}", None, vol_chapters))
+                        cursor += len(vol_chapters)
                 total_vols = len(expanded)
-                for vol_idx, (vol_label, vol_chapters) in enumerate(expanded, start=1):
-                    specs.append((vol_label, vol_idx, total_vols, vol_chapters))
+                for vol_idx, (vol_label, sub_part_num, vol_chapters) in enumerate(expanded, start=1):
+                    specs.append((vol_label, vol_idx, total_vols, sub_part_num, vol_chapters))
 
     if not specs:
         if split_n > 0 and len(chapters) > split_n:
             chunks = [chapters[i : i + split_n] for i in range(0, len(chapters), split_n)]
             total_vols = len(chunks)
+            cursor = 1
             for vol_idx, chunk in enumerate(chunks, start=1):
-                specs.append(("", vol_idx, total_vols, chunk))
+                ch_range = _chapter_range_label(chunk, fallback_start=cursor)
+                specs.append((ch_range, vol_idx, total_vols, None, chunk))
+                cursor += len(chunk)
         else:
-            specs.append(("", None, None, chapters))
+            specs.append(("", None, None, None, chapters))
 
     active_hash_dir = hash_dir or EPUB_HASHES_DIR
     stored_hashes = _load_hash_map(book["id"], active_hash_dir)
-    new_hashes = dict(stored_hashes)
+    new_hashes: Dict[str, str] = {}
     custom_filename = str(opts.get("custom_filename") or "")
 
     paths: List[Path] = []
-    for vol_label, vol_num, vol_total, vol_chapters in specs:
+    for vol_label, vol_num, vol_total, sub_part_num, vol_chapters in specs:
         target_path = resolve_epub_path(
             output_dir,
             layout,
@@ -525,9 +552,11 @@ def build_epubs(
             volume_num=vol_num,
             volume_total=None,
             volume_label=vol_label,
+            sub_part_num=sub_part_num,
         )
         key = str(target_path)
         if not force_rewrite and target_path.is_file() and stored_hashes.get(key) == fp:
+            new_hashes[key] = fp
             paths.append(target_path)
             continue
 
@@ -540,9 +569,19 @@ def build_epubs(
             volume_num=vol_num,
             volume_total=vol_total,
             volume_label=vol_label,
+            sub_part_num=sub_part_num,
         )
         new_hashes[str(written)] = fp
         paths.append(written)
+
+    # Clean up stale previous split filenames (e.g. when 'Chapters 51 - 60.epub' grows to 'Chapters 51 - 61.epub')
+    current_keys = set(new_hashes.keys())
+    for old_key in stored_hashes:
+        if old_key not in current_keys:
+            try:
+                Path(old_key).unlink(missing_ok=True)
+            except OSError:
+                pass
 
     if new_hashes != stored_hashes:
         _save_hash_map(book["id"], active_hash_dir, new_hashes)
