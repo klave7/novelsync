@@ -17,6 +17,8 @@ const state = {
   globalSettings: {},
   nextSyncAt: null,
   manualSyncPaused: false,
+  cleanItems: [],
+  cleanSelected: new Set(),
   pollTimer: null,
 };
 
@@ -1119,6 +1121,88 @@ function ensurePolling(isActive) {
   }
 }
 
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function renderCleanLibraryList() {
+  const listEl = document.getElementById("cleanLibraryList");
+  const toolbarEl = document.getElementById("cleanLibraryToolbar");
+  const infoEl = document.getElementById("cleanLibrarySelectionInfo");
+  const confirmBtn = document.getElementById("confirmCleanLibraryBtn");
+
+  if (!state.cleanItems || state.cleanItems.length === 0) {
+    toolbarEl.classList.add("hidden");
+    listEl.innerHTML = `<div class="help-text" style="padding:20px 6px; text-align:center;">Your output library is already clean — no old EPUBs, superseded splits, or empty folders were found.</div>`;
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = "Clean Selected";
+    return;
+  }
+
+  toolbarEl.classList.remove("hidden");
+  const categoryBadge = (cat) => {
+    if (cat === "old_layout_epub") return `<span class="badge badge-amber">Old Layout</span>`;
+    if (cat === "superseded_split") return `<span class="badge badge-amber">Superseded Split</span>`;
+    if (cat === "empty_dir") return `<span class="badge badge-muted">Empty Folder</span>`;
+    return `<span class="badge badge-site">Unlinked EPUB</span>`;
+  };
+
+  listEl.innerHTML = state.cleanItems
+    .map((item, idx) => {
+      const checked = state.cleanSelected.has(item.path) ? "checked" : "";
+      const sizeText = item.kind === "file" ? formatBytes(item.size_bytes) : "Folder";
+      return `
+        <label style="display:flex; align-items:flex-start; gap:10px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:var(--bg-elevated); cursor:pointer;">
+          <input type="checkbox" class="clean-item-cb" data-clean-idx="${idx}" ${checked} style="margin-top:3px;" />
+          <div style="flex:1; min-width:0;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+              <code style="word-break:break-all; font-size:0.86rem;">${escapeHtml(item.path)}</code>
+              ${categoryBadge(item.category)}
+              <span class="help-text" style="margin:0;">${escapeHtml(sizeText)}</span>
+            </div>
+            <div class="help-text" style="margin:0;">${escapeHtml(item.reason)}</div>
+          </div>
+        </label>
+      `;
+    })
+    .join("");
+
+  const selectedItems = state.cleanItems.filter((it) => state.cleanSelected.has(it.path));
+  const selectedBytes = selectedItems.reduce((sum, it) => sum + (it.size_bytes || 0), 0);
+  infoEl.textContent = `${selectedItems.length} of ${state.cleanItems.length} selected (${formatBytes(selectedBytes)} to free)`;
+  confirmBtn.disabled = selectedItems.length === 0;
+  confirmBtn.textContent =
+    selectedItems.length > 0
+      ? `Delete Selected (${selectedItems.length})`
+      : "Clean Selected";
+}
+
+async function openCleanLibraryModal() {
+  document.getElementById("cleanLibrarySubtitle").textContent = "Scanning output folder...";
+  document.getElementById("cleanLibraryList").innerHTML = `<div class="help-text" style="padding:18px 6px;">Scanning output directory...</div>`;
+  document.getElementById("cleanLibraryToolbar").classList.add("hidden");
+  document.getElementById("confirmCleanLibraryBtn").disabled = true;
+  openModal("cleanLibraryModal");
+
+  try {
+    const data = await api("/api/library/clean-preview");
+    state.cleanItems = data.items || [];
+    state.cleanSelected = new Set(
+      state.cleanItems.filter((it) => it.recommended).map((it) => it.path)
+    );
+    document.getElementById("cleanLibrarySubtitle").textContent =
+      state.cleanItems.length > 0
+        ? `Found ${state.cleanItems.length} item(s) in ${data.output_dir}. Review each item and explanation before confirming.`
+        : `Scanned ${data.output_dir}`;
+    renderCleanLibraryList();
+  } catch (err) {
+    document.getElementById("cleanLibraryList").innerHTML = `<div class="form-error">${escapeHtml(err.message)}</div>`;
+  }
+}
+
 // --- Modals ---
 
 function openModal(id) {
@@ -1223,6 +1307,59 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("librarySortSelect").onchange = (e) => {
     state.librarySort = e.target.value;
     renderLibrary();
+  };
+
+  // Clean Library Modal
+  document.getElementById("cleanLibraryBtn").onclick = openCleanLibraryModal;
+
+  document.getElementById("cleanLibraryList").onchange = (e) => {
+    const cb = e.target.closest(".clean-item-cb");
+    if (!cb) return;
+    const item = state.cleanItems[Number(cb.dataset.cleanIdx)];
+    if (!item) return;
+    if (cb.checked) state.cleanSelected.add(item.path);
+    else state.cleanSelected.delete(item.path);
+    renderCleanLibraryList();
+  };
+
+  document.getElementById("cleanSelectRecommendedBtn").onclick = () => {
+    state.cleanSelected = new Set(
+      state.cleanItems.filter((it) => it.recommended).map((it) => it.path)
+    );
+    renderCleanLibraryList();
+  };
+
+  document.getElementById("cleanSelectAllBtn").onclick = () => {
+    state.cleanSelected = new Set(state.cleanItems.map((it) => it.path));
+    renderCleanLibraryList();
+  };
+
+  document.getElementById("cleanClearBtn").onclick = () => {
+    state.cleanSelected.clear();
+    renderCleanLibraryList();
+  };
+
+  document.getElementById("confirmCleanLibraryBtn").onclick = async () => {
+    const paths = Array.from(state.cleanSelected);
+    if (paths.length === 0) return;
+    const btn = document.getElementById("confirmCleanLibraryBtn");
+    btn.disabled = true;
+    btn.textContent = "Cleaning...";
+    try {
+      const res = await api("/api/library/clean", {
+        method: "POST",
+        body: JSON.stringify({ paths }),
+      });
+      closeModal("cleanLibraryModal");
+      showToast(
+        `Cleaned library: removed ${res.deleted_files} file(s) and ${res.deleted_dirs} folder(s) (${formatBytes(res.freed_bytes)} freed).`,
+        "success"
+      );
+    } catch (err) {
+      showToast(err.message, "error");
+      btn.disabled = false;
+      renderCleanLibraryList();
+    }
   };
 
   // Add Book Form

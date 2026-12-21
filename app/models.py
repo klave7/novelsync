@@ -54,3 +54,7 @@ class TestCleanerRequest(BaseModel):
 
 class CustomParserImportRequest(BaseModel):
     config_json: str = Field(..., min_length=2)
+
+
+class CleanLibraryRequest(BaseModel):
+    paths: List[str] = Field(default_factory=list)

@@ -85,6 +85,9 @@
           <option value="checked">Sort: Last Checked</option>
           <option value="added">Sort: Newest Added</option>
         </select>
+        <button type="button" class="btn btn-secondary btn-sm" id="cleanLibraryBtn" title="Scan output folder for old/superseded EPUBs and empty folders with confirmation before deleting">
+          🧹 Clean Library
+        </button>
       </div>
 
       <div id="bookGrid" class="book-grid"></div>
@@ -294,7 +297,7 @@
             <div class="form-group">
               <label for="bs_split_every_n_chapters">Split EPUB Every N Chapters (0 = off)</label>
               <input type="number" id="bs_split_every_n_chapters" class="input" min="0" step="1" placeholder="0 (e.g. 40 or 50 chapters per volume)" />
-              <small class="help-text">Adjust N to any chapter count. Names splits as <code>Book Title - Chapters X - Y</code> (or <code>Book Title - Book 1 - Chapters X - Y</code> when combined with Split by Book) and cleans up old partial filenames as the latest split grows. Unchanged volumes stay untouched on disk.</small>
+              <small class="help-text">Adjust N to any chapter count. Names splits as <code>Book Title - Chapters X - Y</code> (or <code>Book Title - Book 1 - Chapters X - Y</code> when combined with Split by Book). Unchanged volumes stay untouched on disk; use <strong>Clean Library</strong> to review and remove old partial splits.</small>
             </div>
             <div class="form-group">
               <label for="bs_ignore_stub_intro_chapters">Ignore Stubbed Book Intro / Preview Chapters</label>
@@ -831,6 +834,33 @@
       <div id="previewModalBody" class="preview-body"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-close-modal="previewModal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CLEAN LIBRARY MODAL -->
+  <div id="cleanLibraryModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cleanLibraryModalTitle">
+    <div class="modal-backdrop" data-close-modal="cleanLibraryModal"></div>
+    <div class="modal-content modal-lg card">
+      <div class="modal-header">
+        <div>
+          <h3 id="cleanLibraryModalTitle">Clean Output Library</h3>
+          <div id="cleanLibrarySubtitle" class="help-text">Scanning output folder...</div>
+        </div>
+        <button class="icon-btn" data-close-modal="cleanLibraryModal" aria-label="Close">✕</button>
+      </div>
+      <div id="cleanLibraryToolbar" class="bulk-bar hidden" style="margin-bottom:10px;">
+        <span id="cleanLibrarySelectionInfo">0 selected</span>
+        <div class="bulk-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="cleanSelectRecommendedBtn">Select Recommended</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="cleanSelectAllBtn">Select All</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="cleanClearBtn">Clear</button>
+        </div>
+      </div>
+      <div id="cleanLibraryList" style="max-height:52vh; overflow-y:auto; display:flex; flex-direction:column; gap:8px;"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-modal="cleanLibraryModal">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirmCleanLibraryBtn" disabled>Clean Selected</button>
       </div>
     </div>
   </div>

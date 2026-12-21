@@ -516,6 +516,222 @@ def cleanup_book_epubs(
     return removed
 
 
+def scan_library_cleanup(
+    books: List[Dict[str, Any]],
+    output_dir: str,
+    hash_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Scan output_dir and identify obsolete/superseded/unlinked EPUBs and empty folders
+    with plain-English explanations for user-confirmed cleanup. Does not modify disk.
+    """
+    output_root = Path(output_dir)
+    if not output_root.is_dir():
+        return {
+            "output_dir": str(output_root),
+            "items": [],
+            "recommended_count": 0,
+            "total_bytes": 0,
+        }
+
+    root_resolved = output_root.resolve()
+    active_hash_dir = hash_dir or EPUB_HASHES_DIR
+
+    # Gather all currently active EPUB paths across all monitored books
+    active_paths = set()
+    book_matchers: List[Tuple[str, str, Dict[str, Any]]] = []
+    for b in books:
+        hmap = _load_hash_map(b["id"], active_hash_dir)
+        if hmap:
+            for p_str in hmap.keys():
+                try:
+                    active_paths.add(Path(p_str).resolve())
+                except OSError:
+                    pass
+        elif b.get("epub_path"):
+            try:
+                active_paths.add(Path(b["epub_path"]).resolve())
+            except OSError:
+                pass
+
+        safe_title = sanitize_filename(b.get("title") or "", "Untitled Book").lower()
+        overrides = b.get("book_settings") or {}
+        raw_custom = str(overrides.get("custom_filename") or "").strip()
+        if raw_custom.lower().endswith(".epub"):
+            raw_custom = raw_custom[:-5].strip()
+        safe_custom = sanitize_filename(raw_custom, "").lower() if raw_custom else ""
+        book_matchers.append((safe_title, safe_custom, b))
+
+    def _match_book(stem_lower: str) -> Optional[Dict[str, Any]]:
+        best_book: Optional[Dict[str, Any]] = None
+        best_len = 0
+        for safe_title, safe_custom, b in book_matchers:
+            for prefix in (safe_custom, safe_title):
+                if not prefix:
+                    continue
+                if stem_lower == prefix or stem_lower.startswith(prefix + " - "):
+                    if len(prefix) > best_len:
+                        best_len = len(prefix)
+                        best_book = b
+        return best_book
+
+    split_marker_re = re.compile(r"\s-\s(?:chapters\s+\d+|vol\.?\s*\d+|book\s+|part\s+\d+)", re.IGNORECASE)
+    items: List[Dict[str, Any]] = []
+
+    for epub_file in sorted(output_root.rglob("*.epub")):
+        if not epub_file.is_file() or epub_file.name.startswith("."):
+            continue
+        try:
+            resolved = epub_file.resolve()
+            rel_posix = resolved.relative_to(root_resolved).as_posix()
+            size_bytes = epub_file.stat().st_size
+        except (OSError, ValueError):
+            continue
+
+        if resolved in active_paths:
+            continue
+
+        stem_lower = epub_file.stem.lower()
+        matched = _match_book(stem_lower)
+        if matched is not None:
+            if split_marker_re.search(epub_file.stem):
+                category = "superseded_split"
+                reason = (
+                    f"Superseded split EPUB for '{matched['title']}' — replaced by a newer "
+                    "chapter range or updated split/folder settings."
+                )
+            else:
+                category = "old_layout_epub"
+                reason = (
+                    f"Previous EPUB for '{matched['title']}' left behind in an older folder "
+                    "or unsplit layout after rebuilding."
+                )
+            items.append(
+                {
+                    "path": rel_posix,
+                    "kind": "file",
+                    "category": category,
+                    "book_title": matched["title"],
+                    "size_bytes": size_bytes,
+                    "recommended": True,
+                    "reason": reason,
+                }
+            )
+        else:
+            items.append(
+                {
+                    "path": rel_posix,
+                    "kind": "file",
+                    "category": "orphaned_epub",
+                    "book_title": "",
+                    "size_bytes": size_bytes,
+                    "recommended": False,
+                    "reason": (
+                        "Not linked to any book currently in BookSync (may be from a deleted "
+                        "book or a file you placed here manually)."
+                    ),
+                }
+            )
+
+    # Find empty subdirectories (or directories containing only orphaned cover sidecars)
+    all_dirs = [p for p in output_root.rglob("*") if p.is_dir()]
+    all_dirs.sort(key=lambda p: len(p.parts), reverse=True)
+    for d in all_dirs:
+        try:
+            entries = [e for e in d.iterdir() if not e.name.startswith(".")]
+            rel_posix = d.resolve().relative_to(root_resolved).as_posix()
+        except (OSError, ValueError):
+            continue
+        if not entries or all(e.is_file() and e.name in ("cover.jpg", "cover.png") for e in entries):
+            reason = (
+                "Empty folder left behind after moving or removing EPUBs."
+                if not entries
+                else "Folder contains only a leftover cover image with no EPUBs remaining."
+            )
+            items.append(
+                {
+                    "path": rel_posix,
+                    "kind": "dir",
+                    "category": "empty_dir",
+                    "book_title": "",
+                    "size_bytes": 0,
+                    "recommended": True,
+                    "reason": reason,
+                }
+            )
+
+    order_rank = {"old_layout_epub": 0, "superseded_split": 1, "empty_dir": 2, "orphaned_epub": 3}
+    items.sort(key=lambda it: (order_rank.get(it["category"], 9), it["path"].lower()))
+
+    return {
+        "output_dir": str(output_root),
+        "items": items,
+        "recommended_count": sum(1 for it in items if it["recommended"]),
+        "total_bytes": sum(it["size_bytes"] for it in items),
+    }
+
+
+def execute_library_cleanup(
+    rel_paths: List[str],
+    output_dir: str,
+) -> Dict[str, Any]:
+    """Delete only the user-confirmed relative paths strictly inside output_dir."""
+    output_root = Path(output_dir)
+    if not output_root.is_dir():
+        return {"deleted_files": 0, "deleted_dirs": 0, "freed_bytes": 0}
+
+    root_resolved = output_root.resolve()
+    deleted_files = 0
+    deleted_dirs = 0
+    freed_bytes = 0
+
+    file_targets: List[Path] = []
+    dir_targets: List[Path] = []
+    for raw_rel in rel_paths:
+        if not raw_rel or not isinstance(raw_rel, str):
+            continue
+        try:
+            candidate = (output_root / raw_rel).resolve()
+        except OSError:
+            continue
+        if candidate == root_resolved or root_resolved not in candidate.parents:
+            continue
+        if candidate.is_file():
+            file_targets.append(candidate)
+        elif candidate.is_dir():
+            dir_targets.append(candidate)
+
+    for f in file_targets:
+        try:
+            freed_bytes += f.stat().st_size
+        except OSError:
+            pass
+        _remove_stale_epub_and_empty_dirs(f, output_root=output_root)
+        deleted_files += 1
+
+    dir_targets.sort(key=lambda p: len(p.parts), reverse=True)
+    for d in dir_targets:
+        if not d.exists():
+            continue
+        try:
+            entries = [e for e in d.iterdir() if not e.name.startswith(".")]
+            if entries and all(e.is_file() and e.name in ("cover.jpg", "cover.png") for e in entries):
+                for e in entries:
+                    e.unlink(missing_ok=True)
+                entries = []
+            if not entries:
+                d.rmdir()
+                deleted_dirs += 1
+        except OSError:
+            pass
+
+    return {
+        "deleted_files": deleted_files,
+        "deleted_dirs": deleted_dirs,
+        "freed_bytes": freed_bytes,
+    }
+
+
 def build_epubs(
     book: Dict[str, Any],
     chapters: List[Dict[str, Any]],
@@ -639,19 +855,6 @@ def build_epubs(
         )
         new_hashes[str(written)] = fp
         paths.append(written)
-
-    # Clean up stale previous EPUBs (e.g. when switching layout from flat -> author folder,
-    # enabling splitting, or when 'Chapters 51 - 60.epub' grows to 'Chapters 51 - 61.epub').
-    # Also include book['epub_path'] so pre-hash-tracking single EPUBs are cleaned up too.
-    current_keys = set(new_hashes.keys())
-    stale_candidates = set(stored_hashes.keys())
-    prev_epub_path = str(book.get("epub_path") or "").strip()
-    if prev_epub_path:
-        stale_candidates.add(prev_epub_path)
-    output_root = Path(output_dir)
-    for old_key in stale_candidates:
-        if old_key not in current_keys:
-            _remove_stale_epub_and_empty_dirs(Path(old_key), output_root=output_root)
 
     if new_hashes != stored_hashes:
         _save_hash_map(book["id"], active_hash_dir, new_hashes)

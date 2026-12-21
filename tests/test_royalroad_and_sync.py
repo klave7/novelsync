@@ -1237,7 +1237,7 @@ def test_immutable_volumes_combinable_split_and_hold_epub_updates(tmp_path, monk
     assert paths2[0].stat().st_mtime_ns == mtime_before  # Book 1 Chapters 1 - 2 untouched!
     assert paths2[2].name == "Steady Progress - Book 2 - Chapters 4 - 5.epub"
     assert paths2[2].is_file()
-    assert not paths1[2].exists()  # Old 'Chapters 4 - 4.epub' cleaned up automatically!
+    assert paths1[2].exists()  # Old split is NOT auto-deleted; flagged for Clean Library instead!
 
     # Test hold_epub_updates: sync downloads chapters into SQLite without writing EPUB
     db_file = tmp_path / "hold.db"
@@ -1332,16 +1332,18 @@ def test_pause_and_resume_manual_sync_without_affecting_scheduled(tmp_path, monk
         sync_engine.sync_progress.resume_manual_all()
 
 
-def test_rebuild_cleans_up_legacy_root_epub_and_empty_folders(tmp_path):
-    from app.epub_builder import build_epubs, cleanup_book_epubs
+def test_clean_library_preview_and_confirmed_cleanup(tmp_path):
+    from app.epub_builder import build_epubs, execute_library_cleanup, scan_library_cleanup
 
     out_dir = tmp_path / "out"
     hash_dir = tmp_path / "hashes"
     out_dir.mkdir()
 
-    # Simulate a pre-existing single EPUB in the root output dir (before hash tracking existed)
+    # Simulate a pre-existing single EPUB in the root output dir + an unrelated manual EPUB
     legacy_root_epub = out_dir / "Wanderer.epub"
     legacy_root_epub.write_bytes(b"old-epub-bytes")
+    manual_epub = out_dir / "Some Unrelated Novel.epub"
+    manual_epub.write_bytes(b"manual-epub")
 
     book = {
         "id": 505,
@@ -1352,13 +1354,14 @@ def test_rebuild_cleans_up_legacy_root_epub_and_empty_folders(tmp_path):
         "tags": "Fantasy",
         "cover_path": "",
         "epub_path": str(legacy_root_epub),
+        "book_settings": {},
     }
     chapters = [
         {"title": f"Chapter {i}", "chapter_order": i, "content_html": f"<p>Ch {i}</p>"}
         for i in range(1, 5)
     ]
 
-    # Rebuild into author_folder + split every 2 chapters -> legacy root EPUB must be removed
+    # Rebuild into author_folder + split every 2 chapters -> nothing is auto-deleted
     paths = build_epubs(
         book,
         chapters,
@@ -1368,32 +1371,42 @@ def test_rebuild_cleans_up_legacy_root_epub_and_empty_folders(tmp_path):
         hash_dir=hash_dir,
         force_rewrite=True,
     )
-    assert not legacy_root_epub.exists()
+    assert legacy_root_epub.exists()
     assert [p.relative_to(out_dir).as_posix() for p in paths] == [
         "Jane Doe/Wanderer - Chapters 1 - 2.epub",
         "Jane Doe/Wanderer - Chapters 3 - 4.epub",
     ]
-    assert all(p.is_file() for p in paths)
 
-    # Switch back to flat single EPUB -> old split EPUBs AND empty author folder must be removed
-    book["epub_path"] = str(paths[0])
-    paths_flat = build_epubs(
-        book,
-        chapters,
-        output_dir=str(out_dir),
-        layout="flat",
-        epub_options={"split_every_n_chapters": 0},
-        hash_dir=hash_dir,
-        force_rewrite=True,
-    )
-    assert len(paths_flat) == 1
-    assert paths_flat[0] == out_dir / "Wanderer.epub"
-    assert not (out_dir / "Jane Doe").exists()
+    # Also add an empty stale folder
+    empty_dir = out_dir / "Old Empty Folder"
+    empty_dir.mkdir()
 
-    # cleanup_book_epubs removes the remaining EPUB cleanly
-    removed = cleanup_book_epubs(505, epub_path=str(paths_flat[0]), output_dir=str(out_dir), hash_dir=hash_dir)
-    assert removed == 1
-    assert not paths_flat[0].exists()
+    # Preview cleanup: legacy_root_epub (old_layout_epub, recommended), empty_dir (recommended),
+    # manual_epub (orphaned_epub, NOT recommended by default)
+    preview = scan_library_cleanup([book], output_dir=str(out_dir), hash_dir=hash_dir)
+    by_path = {it["path"]: it for it in preview["items"]}
+    assert "Wanderer.epub" in by_path
+    assert by_path["Wanderer.epub"]["category"] == "old_layout_epub"
+    assert by_path["Wanderer.epub"]["recommended"] is True
+    assert "Wanderer" in by_path["Wanderer.epub"]["reason"]
+
+    assert "Old Empty Folder" in by_path
+    assert by_path["Old Empty Folder"]["category"] == "empty_dir"
+    assert by_path["Old Empty Folder"]["recommended"] is True
+
+    assert "Some Unrelated Novel.epub" in by_path
+    assert by_path["Some Unrelated Novel.epub"]["category"] == "orphaned_epub"
+    assert by_path["Some Unrelated Novel.epub"]["recommended"] is False
+
+    # Execute only the recommended items (plus a traversal attempt that must be ignored)
+    rec_paths = [it["path"] for it in preview["items"] if it["recommended"]]
+    res = execute_library_cleanup(rec_paths + ["../outside.epub"], output_dir=str(out_dir))
+    assert res["deleted_files"] == 1
+    assert res["deleted_dirs"] == 1
+    assert not legacy_root_epub.exists()
+    assert not empty_dir.exists()
+    assert manual_epub.exists()  # Unchecked manual EPUB untouched!
+    assert all(p.is_file() for p in paths)  # Active split EPUBs untouched!
 
 
 

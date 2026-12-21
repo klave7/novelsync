@@ -23,7 +23,11 @@ from app.book_structure import (
     summarize_volumes,
 )
 from app.cleaner import clean_chapter_html
-from app.epub_builder import cleanup_book_epubs
+from app.epub_builder import (
+    cleanup_book_epubs,
+    execute_library_cleanup,
+    scan_library_cleanup,
+)
 from app.flaresolverr import flaresolverr
 from app.config import BOOK_OVERRIDE_KEYS, COVERS_DIR, DATA_DIR, DB_PATH, ERROR_LOGS_DIR, STATIC_DIR
 from app.database import (
@@ -47,6 +51,7 @@ from app.models import (
     BackupImportRequest,
     BulkChapterIgnoreRequest,
     ChapterIgnoreRequest,
+    CleanLibraryRequest,
     CustomParserImportRequest,
     RefetchChaptersRequest,
     TestCleanerRequest,
@@ -996,6 +1001,31 @@ def test_cleaner_endpoint(req: TestCleanerRequest) -> Dict[str, Any]:
         },
     )
     return {"cleaned_html": cleaned_html, "word_count": word_count}
+
+
+@app.get("/api/library/clean-preview")
+def preview_clean_library() -> Dict[str, Any]:
+    with db_session() as conn:
+        rows = conn.execute("SELECT * FROM books").fetchall()
+        books = []
+        for r in rows:
+            b = dict(r)
+            b["book_settings"] = parse_book_overrides(b.get("settings_json"))
+            books.append(b)
+    output_dir = get_setting("output_dir") or ""
+    return scan_library_cleanup(books, output_dir=output_dir)
+
+
+@app.post("/api/library/clean")
+def run_clean_library(req: CleanLibraryRequest) -> Dict[str, Any]:
+    output_dir = get_setting("output_dir") or ""
+    result = execute_library_cleanup(req.paths, output_dir=output_dir)
+    if result["deleted_files"] > 0 or result["deleted_dirs"] > 0:
+        add_log(
+            f"Cleaned library: removed {result['deleted_files']} file(s) and {result['deleted_dirs']} empty folder(s).",
+            level="info",
+        )
+    return result
 
 
 @app.get("/api/status")
