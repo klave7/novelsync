@@ -226,6 +226,7 @@ function renderLibrary() {
       const hay = `${b.title || ""} ${b.author || ""} ${b.tags || ""} ${b.site_name || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
+    if (filt === "reading") return Boolean(b.hold_epub_updates);
     if (filt === "active") return b.auto_sync && !b.completed;
     if (filt === "paused") return !b.auto_sync && !b.completed;
     if (filt === "completed") return Boolean(b.completed);
@@ -328,7 +329,7 @@ function renderLibrary() {
                 <span class="badge badge-site">${escapeHtml(book.site_name)}</span>
                 ${statusBadge}
                 ${autoSyncBadge}
-                ${book.hold_epub_updates ? `<span class="badge badge-amber" title="Syncing chapters to DB only; EPUB updates held while reading">EPUB Held</span>` : ""}
+                ${book.hold_epub_updates ? `<span class="badge badge-amber" title="Marked as Reading — EPUB updates held while daily syncs continue archiving chapters">📖 Reading</span>` : ""}
                 ${archivedBadge}
               </div>
               <div class="book-meta-line">
@@ -342,7 +343,19 @@ function renderLibrary() {
           </div>
           ${progressHtml}
           <div class="book-card-footer">
-            <button class="btn btn-secondary btn-sm" data-open-book="${book.id}">Manage Chapters</button>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <button class="btn btn-secondary btn-sm" data-open-book="${book.id}">Manage</button>
+              <button
+                class="btn ${book.hold_epub_updates ? "btn-warning" : "btn-ghost"} btn-sm"
+                data-toggle-reading="${book.id}"
+                data-reading-next="${book.hold_epub_updates ? "false" : "true"}"
+                title="${
+                  book.hold_epub_updates
+                    ? "Currently marked as Reading (EPUB updates held). Click to resume EPUB updates."
+                    : "Mark as Reading to hold EPUB updates while daily syncs keep archiving chapters"
+                }"
+              >${book.hold_epub_updates ? "📖 Reading" : "📖 Mark Reading"}</button>
+            </div>
             <div style="display:flex; gap:6px;">
               ${
                 isSyncing
@@ -506,7 +519,7 @@ function renderBookDetail() {
         ${b.next_sync_at ? `<span class="badge badge-muted">Next sync: ${formatDate(b.next_sync_at)}</span>` : ""}
         ${b.archived_chapters > 0 ? `<span class="badge badge-amber">${b.archived_chapters} stub-protected</span>` : ""}
         ${b.detected_volumes && b.detected_volumes.length >= 2 ? `<span class="badge badge-site">${b.detected_volumes.length} books detected</span>` : ""}
-        ${b.hold_epub_updates ? `<span class="badge badge-amber" title="New chapters are archived locally without overwriting the EPUB">EPUB Held</span>` : ""}
+        ${b.hold_epub_updates ? `<span class="badge badge-amber" title="Marked as Reading — new chapters are archived locally without overwriting the EPUB">📖 Reading (EPUB Held)</span>` : ""}
         ${b.ignored_chapters > 0 ? `<span class="badge badge-muted">${b.ignored_chapters} ignored</span>` : ""}
       </div>
       ${b.description ? `<div class="detail-desc">${escapeHtml(b.description)}</div>` : ""}
@@ -525,6 +538,10 @@ function renderBookDetail() {
         <label class="form-check" style="margin:0 8px;">
           <input type="checkbox" id="detailAutoSyncToggle" ${b.auto_sync ? "checked" : ""} />
           <span>Daily Auto-Sync</span>
+        </label>
+        <label class="form-check" style="margin:0 8px;" title="Hold EPUB updates while reading so BookOrbit progress doesn't drift">
+          <input type="checkbox" id="detailReadingToggle" ${b.hold_epub_updates ? "checked" : ""} />
+          <span>Reading (Hold EPUB)</span>
         </label>
         <label class="form-check" style="margin:0 8px;">
           <input type="checkbox" id="detailCompletedToggle" ${b.completed ? "checked" : ""} />
@@ -625,6 +642,27 @@ function renderBookDetail() {
         body: JSON.stringify({ auto_sync: e.target.checked }),
       });
       showToast(e.target.checked ? "Daily auto-sync enabled." : "Daily auto-sync paused.", "info");
+      await refreshBookDetail();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  document.getElementById("detailReadingToggle").onchange = async (e) => {
+    const isReading = e.target.checked;
+    try {
+      await api(`/api/books/${b.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          book_settings: { hold_epub_updates: isReading ? "true" : "false" },
+        }),
+      });
+      showToast(
+        isReading
+          ? "Marked as Reading — EPUB updates held while daily syncs continue archiving chapters."
+          : "Reading hold cleared — EPUB will update on next sync or Rebuild EPUB.",
+        "info"
+      );
       await refreshBookDetail();
     } catch (err) {
       showToast(err.message, "error");
@@ -1397,6 +1435,29 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Book grid delegation
   document.getElementById("bookGrid").onclick = async (e) => {
+    const readingEl = e.target.closest("[data-toggle-reading]");
+    if (readingEl) {
+      const id = Number(readingEl.dataset.toggleReading);
+      const nextVal = readingEl.dataset.readingNext === "true";
+      try {
+        await api(`/api/books/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            book_settings: { hold_epub_updates: nextVal ? "true" : "false" },
+          }),
+        });
+        showToast(
+          nextVal
+            ? "Marked as Reading — EPUB updates held while daily syncs keep archiving chapters."
+            : "Reading hold cleared — EPUB will update on next sync or Rebuild EPUB.",
+          "info"
+        );
+        await loadLibrary();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      return;
+    }
     const openEl = e.target.closest("[data-open-book]");
     if (openEl) {
       openBookDetail(Number(openEl.dataset.openBook));
