@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ebooklib import epub
 
-from app.book_structure import EXPLICIT_BOOK_RE, _parse_book_token
+from app.book_structure import EXPLICIT_BOOK_RE, _parse_book_token, resolve_chapter_volumes
 from app.config import EPUB_HASHES_DIR
 
 PART_NUM_RE = re.compile(r"\bPart\s*0*(\d+)\b", re.IGNORECASE)
@@ -38,6 +38,8 @@ def _resolve_series_index(
                     return f"{bnum}.{int(pm.group(1))}"
                 return str(bnum)
     if volume_num is not None:
+        if sub_part_num is not None:
+            return f"{volume_num}.{sub_part_num}"
         return str(volume_num)
     return ""
 
@@ -758,28 +760,35 @@ def build_epubs(
     specs: List[Tuple[str, Optional[int], Optional[int], Optional[int], List[Dict[str, Any]]]] = []
 
     if split_by_book and chapters:
-        first_labeled = next(
-            ((ch.get("volume_title") or "").strip() for ch in chapters if (ch.get("volume_title") or "").strip()),
-            "",
-        )
-        if first_labeled:
+        resolved_vols = resolve_chapter_volumes(chapters)
+        if any(resolved_vols):
             ordered_groups: List[Tuple[str, List[Dict[str, Any]]]] = []
             group_map: Dict[str, List[Dict[str, Any]]] = {}
-            current_label = first_labeled
-            for ch in chapters:
-                lbl = (ch.get("volume_title") or "").strip()
-                if lbl:
-                    current_label = lbl
-                if current_label not in group_map:
-                    group_map[current_label] = []
-                    ordered_groups.append((current_label, group_map[current_label]))
-                group_map[current_label].append(ch)
+            for ch, lbl in zip(chapters, resolved_vols):
+                key_lbl = lbl or "Ongoing"
+                if key_lbl not in group_map:
+                    group_map[key_lbl] = []
+                    ordered_groups.append((key_lbl, group_map[key_lbl]))
+                group_map[key_lbl].append(ch)
 
             if len(ordered_groups) >= 2:
-                # If split_n is also set, sub-split any individual book that exceeds split_n chapters
-                expanded: List[Tuple[str, Optional[int], List[Dict[str, Any]]]] = []
+                # Track highest explicit book number seen so an 'Ongoing' trailing group
+                # gets series_index = prev_book_num + 1 (e.g. 8 after Book 7)
+                expanded: List[Tuple[str, Optional[int], Optional[int], List[Dict[str, Any]]]] = []
                 cursor = 1
+                last_explicit_book_num: Optional[int] = None
                 for vol_label, vol_chapters in ordered_groups:
+                    m_b = EXPLICIT_BOOK_RE.search(vol_label)
+                    bnum_here = _parse_book_token(m_b.group(2)) if m_b else None
+                    if bnum_here is not None:
+                        last_explicit_book_num = bnum_here
+                        fallback_idx: Optional[int] = None
+                    elif last_explicit_book_num is not None:
+                        last_explicit_book_num += 1
+                        fallback_idx = last_explicit_book_num
+                    else:
+                        fallback_idx = None
+
                     if split_n > 0 and len(vol_chapters) > split_n:
                         sub_chunks = [
                             vol_chapters[i : i + split_n]
@@ -787,15 +796,16 @@ def build_epubs(
                         ]
                         for part_idx, sub_chunk in enumerate(sub_chunks, start=1):
                             ch_range = _chapter_range_label(sub_chunk, fallback_start=cursor)
-                            expanded.append((f"{vol_label} - {ch_range}", part_idx, sub_chunk))
+                            expanded.append((f"{vol_label} - {ch_range}", fallback_idx, part_idx, sub_chunk))
                             cursor += len(sub_chunk)
                     else:
                         ch_range = _chapter_range_label(vol_chapters, fallback_start=cursor)
-                        expanded.append((f"{vol_label} - {ch_range}", None, vol_chapters))
+                        expanded.append((f"{vol_label} - {ch_range}", fallback_idx, None, vol_chapters))
                         cursor += len(vol_chapters)
                 total_vols = len(expanded)
-                for vol_idx, (vol_label, sub_part_num, vol_chapters) in enumerate(expanded, start=1):
-                    specs.append((vol_label, vol_idx, total_vols, sub_part_num, vol_chapters))
+                for vol_idx, (vol_label, fallback_idx, sub_part_num, vol_chapters) in enumerate(expanded, start=1):
+                    eff_vol_num = fallback_idx if fallback_idx is not None else vol_idx
+                    specs.append((vol_label, eff_vol_num, total_vols, sub_part_num, vol_chapters))
 
     if not specs:
         if split_n > 0 and len(chapters) > split_n:

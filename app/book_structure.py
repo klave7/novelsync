@@ -153,12 +153,55 @@ def extract_chapter_number(title: str) -> Optional[int]:
     return None
 
 
+def resolve_chapter_volumes(chapters: Sequence[Dict[str, Any]]) -> List[str]:
+    """
+    Resolve an effective volume/book label for every chapter in reading order.
+    - If chapters have explicit site-assigned volume_title values (e.g. RoyalRoad's
+      built-in Books), preserve them AND never merge trailing unassigned chapters
+      (e.g. ongoing Book 8 chapters not yet assigned a volume on RoyalRoad) into
+      the previous finished book:
+        * If an unassigned chapter's title names a book (e.g. '[START OF BOOK 8]'),
+          use that label and carry it forward across subsequent unassigned chapters.
+        * Otherwise, group trailing unassigned chapters under 'Ongoing'.
+    - If no chapter has an explicit volume_title, fall back to infer_volumes_from_titles().
+    """
+    if not chapters:
+        return []
+
+    raw_vols = [(ch.get("volume_title") or "").strip() for ch in chapters]
+    if not any(raw_vols):
+        return infer_volumes_from_titles([ch.get("title") or "" for ch in chapters])
+
+    resolved: List[str] = []
+    seen_explicit = False
+    trailing_inferred = ""
+    first_explicit = next((v for v in raw_vols if v), "")
+
+    for ch, rv in zip(chapters, raw_vols):
+        if rv:
+            seen_explicit = True
+            trailing_inferred = ""
+            resolved.append(rv)
+        elif not seen_explicit:
+            # Leading unlabeled chapter before the first tagged book (e.g. Prologue)
+            title_lbl = extract_book_label_from_title(ch.get("title") or "")
+            resolved.append(title_lbl or first_explicit)
+        else:
+            # Unassigned chapter AFTER a tagged book — do NOT merge into the previous book!
+            title_lbl = extract_book_label_from_title(ch.get("title") or "")
+            if title_lbl:
+                trailing_inferred = title_lbl
+            resolved.append(trailing_inferred or "Ongoing")
+
+    return resolved
+
+
 def summarize_volumes(chapters: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Return ordered list of detected volumes with chapter counts."""
+    resolved = resolve_chapter_volumes(chapters)
     ordered: List[Dict[str, Any]] = []
     by_title: Dict[str, Dict[str, Any]] = {}
-    for ch in chapters:
-        vt = (ch.get("volume_title") or "").strip()
+    for ch, vt in zip(chapters, resolved):
         if not vt:
             continue
         if vt not in by_title:

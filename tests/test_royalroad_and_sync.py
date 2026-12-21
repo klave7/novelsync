@@ -1450,6 +1450,68 @@ def test_recover_interrupted_syncs_on_startup(tmp_path, monkeypatch):
         assert conn.execute("SELECT status FROM books WHERE id = ?", (bid,)).fetchone()["status"] == "idle"
 
 
+def test_split_by_book_separates_untagged_trailing_chapters_from_finished_book(tmp_path):
+    from app.epub_builder import build_epubs
+
+    book = {
+        "id": 95097,
+        "title": "The Lone Wanderer",
+        "author": "PathOfPen",
+        "source_url": "https://www.royalroad.com/fiction/95097/the-lone-wanderer",
+        "description": "World-hopping LitRPG",
+        "tags": "LitRPG",
+        "cover_path": "",
+    }
+
+    # Case 1: Book 7 tagged on RoyalRoad; trailing chapters untagged with '[START OF BOOK 8]' on ch 143
+    chapters_with_marker = [
+        {"title": "Chapter 829 - One of our gods", "chapter_order": 141, "volume_title": "Book 7", "content_html": "<p>829</p>"},
+        {"title": "[END OF BOOK 7] Chapter 830 - Shaking the universe", "chapter_order": 142, "volume_title": "Book 7", "content_html": "<p>830</p>"},
+        {"title": "[START OF BOOK 8] Chapter 831 - Recombination", "chapter_order": 143, "volume_title": "", "content_html": "<p>831</p>"},
+        {"title": "Chapter 832 - A world reforged", "chapter_order": 144, "volume_title": "", "content_html": "<p>832</p>"},
+    ]
+    out1 = tmp_path / "case1"
+    paths1 = build_epubs(
+        book,
+        chapters_with_marker,
+        output_dir=str(out1),
+        layout="flat",
+        epub_options={"split_by_book": True},
+        hash_dir=tmp_path / "h1",
+    )
+    assert [p.name for p in paths1] == [
+        "The Lone Wanderer - Book 7 - Chapters 141 - 142.epub",
+        "The Lone Wanderer - Book 8 - Chapters 143 - 144.epub",
+    ]
+    with zipfile.ZipFile(paths1[0], "r") as zf:
+        assert 'name="calibre:series_index" content="7"' in zf.read("EPUB/content.opf").decode("utf-8")
+    with zipfile.ZipFile(paths1[1], "r") as zf:
+        assert 'name="calibre:series_index" content="8"' in zf.read("EPUB/content.opf").decode("utf-8")
+
+    # Case 2: Book 7 tagged on RoyalRoad; trailing chapters untagged with NO book marker in titles -> 'Ongoing' with series #8
+    chapters_no_marker = [
+        {"title": "Chapter 829", "chapter_order": 141, "volume_title": "Book 7", "content_html": "<p>829</p>"},
+        {"title": "Chapter 830", "chapter_order": 142, "volume_title": "Book 7", "content_html": "<p>830</p>"},
+        {"title": "Chapter 831", "chapter_order": 143, "volume_title": "", "content_html": "<p>831</p>"},
+        {"title": "Chapter 832", "chapter_order": 144, "volume_title": "", "content_html": "<p>832</p>"},
+    ]
+    out2 = tmp_path / "case2"
+    paths2 = build_epubs(
+        book,
+        chapters_no_marker,
+        output_dir=str(out2),
+        layout="flat",
+        epub_options={"split_by_book": True},
+        hash_dir=tmp_path / "h2",
+    )
+    assert [p.name for p in paths2] == [
+        "The Lone Wanderer - Book 7 - Chapters 141 - 142.epub",
+        "The Lone Wanderer - Ongoing - Chapters 143 - 144.epub",
+    ]
+    with zipfile.ZipFile(paths2[1], "r") as zf:
+        assert 'name="calibre:series_index" content="8"' in zf.read("EPUB/content.opf").decode("utf-8")
+
+
 
 
 
