@@ -14,10 +14,8 @@ services:
       - LOG_LEVEL=info
       - TZ=America/Denver
       - CAPTCHA_SOLVER=none
-    deploy:
-      resources:
-        limits:
-          memory: 1g
+    # Chrome crashes ("tab crashed") with Docker's default 64MB /dev/shm
+    shm_size: "2gb"
     x-casaos:
       envs:
         - container: LOG_LEVEL
