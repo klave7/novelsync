@@ -102,6 +102,8 @@ def resolve_epub_path(
 
     if layout == "author_book_folder":
         return base / safe_author / safe_title / f"{safe_filename}.epub"
+    if layout == "author_folder":
+        return base / safe_author / f"{safe_filename}.epub"
     if layout == "book_folder":
         return base / safe_title / f"{safe_filename}.epub"
     # Default: flat

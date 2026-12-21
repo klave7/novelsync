@@ -267,6 +267,9 @@ def test_output_layouts():
     assert resolve_epub_path("/output", "flat", "Super Supportive", "Sleyca") == Path(
         "/output/Super Supportive.epub"
     )
+    assert resolve_epub_path("/output", "author_folder", "Super Supportive", "Sleyca") == Path(
+        "/output/Sleyca/Super Supportive.epub"
+    )
     assert resolve_epub_path("/output", "book_folder", "Super Supportive", "Sleyca") == Path(
         "/output/Super Supportive/Super Supportive.epub"
     )

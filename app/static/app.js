@@ -8,6 +8,7 @@ const state = {
   activeBookId: null,
   activeBook: null,
   chapters: [],
+  allBookChapters: [],
   chapterFilter: "all",
   chapterSearch: "",
   selectedChapters: new Set(),
@@ -337,12 +338,18 @@ async function refreshBookDetail() {
       filter_by: state.chapterFilter,
       search: state.chapterSearch,
     });
-    const [book, chapters] = await Promise.all([
+    const needFullList = state.chapterFilter !== "all" || Boolean(state.chapterSearch.trim());
+    const fetches = [
       api(`/api/books/${state.activeBookId}`),
       api(`/api/books/${state.activeBookId}/chapters?${params}`),
-    ]);
+    ];
+    if (needFullList) {
+      fetches.push(api(`/api/books/${state.activeBookId}/chapters?filter_by=all`));
+    }
+    const [book, chapters, fullChapters] = await Promise.all(fetches);
     state.activeBook = book;
     state.chapters = chapters;
+    state.allBookChapters = needFullList ? (fullChapters || []) : chapters;
     renderBookDetail();
     renderChaptersTable();
     if (state.detailTab === "book-settings") {
@@ -678,8 +685,36 @@ function populateBookSettingsForm(book) {
   document.getElementById("bs_output_layout").value = ov.output_layout || "";
   document.getElementById("bs_epub_language").value = ov.epub_language || "";
   document.getElementById("bs_request_delay_ms").value = ov.request_delay_ms || "";
-  document.getElementById("bs_chapter_range_start").value = ov.chapter_range_start || "";
-  document.getElementById("bs_chapter_range_end").value = ov.chapter_range_end || "";
+
+  // Populate Start / Finish chapter dropdowns with the full chapter list
+  const chapterList = state.allBookChapters && state.allBookChapters.length > 0
+    ? state.allBookChapters
+    : state.chapters || [];
+  const startSel = document.getElementById("bs_chapter_range_start");
+  const endSel = document.getElementById("bs_chapter_range_end");
+  const buildChapterOptions = (defaultLabel, selectedVal) => {
+    const opts = [`<option value="">${escapeHtml(defaultLabel)}</option>`];
+    let matchedSelected = !selectedVal;
+    for (const ch of chapterList) {
+      const orderStr = String(ch.chapter_order);
+      if (orderStr === String(selectedVal || "")) matchedSelected = true;
+      const rawTitle = ch.title || `Chapter ${ch.chapter_order}`;
+      const shortTitle = rawTitle.length > 72 ? rawTitle.slice(0, 69) + "..." : rawTitle;
+      const suffix = ch.ignored ? " [ignored]" : "";
+      opts.push(
+        `<option value="${escapeHtml(orderStr)}">#${ch.chapter_order} — ${escapeHtml(shortTitle)}${suffix}</option>`
+      );
+    }
+    if (selectedVal && !matchedSelected) {
+      opts.push(`<option value="${escapeHtml(selectedVal)}">Chapter #${escapeHtml(selectedVal)}</option>`);
+    }
+    return opts.join("");
+  };
+  startSel.innerHTML = buildChapterOptions("First chapter (all)", ov.chapter_range_start || "");
+  endSel.innerHTML = buildChapterOptions("Latest chapter", ov.chapter_range_end || "");
+  startSel.value = ov.chapter_range_start || "";
+  endSel.value = ov.chapter_range_end || "";
+
   document.getElementById("bs_split_every_n_chapters").value = ov.split_every_n_chapters || "";
   document.getElementById("bs_custom_css").value = ov.custom_css || "";
   document.getElementById("bs_site_spam_terms").value = ov.site_spam_terms || "";

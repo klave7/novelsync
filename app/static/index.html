@@ -227,8 +227,9 @@
                 <select id="bs_output_layout" class="input">
                   <option value="">Inherit Global</option>
                   <option value="flat">Flat — Book Title.epub</option>
+                  <option value="author_folder">Author Folder — Author/Book Title.epub</option>
                   <option value="book_folder">Book Folder — Title/Title.epub</option>
-                  <option value="author_book_folder">Author/Title/Title.epub</option>
+                  <option value="author_book_folder">Author &amp; Book Folders — Author/Title/Title.epub</option>
                 </select>
               </div>
               <div class="form-group">
@@ -254,12 +255,16 @@
             </div>
             <div class="form-row-2">
               <div class="form-group">
-                <label for="bs_chapter_range_start">Start at Chapter # (optional)</label>
-                <input type="number" id="bs_chapter_range_start" class="input" min="1" step="1" placeholder="1 (all)" />
+                <label for="bs_chapter_range_start">Start From Chapter (optional)</label>
+                <select id="bs_chapter_range_start" class="input">
+                  <option value="">First chapter (all)</option>
+                </select>
               </div>
               <div class="form-group">
-                <label for="bs_chapter_range_end">End at Chapter # (optional)</label>
-                <input type="number" id="bs_chapter_range_end" class="input" min="1" step="1" placeholder="Latest" />
+                <label for="bs_chapter_range_end">Finish On Chapter (optional)</label>
+                <select id="bs_chapter_range_end" class="input">
+                  <option value="">Latest chapter</option>
+                </select>
               </div>
             </div>
             <small class="help-text" style="margin-top:-10px; margin-bottom:14px;">Skip early volumes you already bought on Kindle or limit which chapters are downloaded &amp; included in EPUBs.</small>
@@ -462,6 +467,7 @@
             <label for="set_output_layout">EPUB Folder Layout</label>
             <select id="set_output_layout" name="output_layout" class="input">
               <option value="flat">Flat directory — Book Title.epub</option>
+              <option value="author_folder">Folder per author — Author/Book Title.epub</option>
               <option value="book_folder">Folder per book — Book Title/Book Title.epub + cover.jpg</option>
               <option value="author_book_folder">Author &amp; Book folders — Author/Book Title/Book Title.epub + cover.jpg</option>
             </select>
