@@ -683,6 +683,15 @@ code {
   margin-top: 5px;
 }
 
+.form-error {
+  color: var(--red);
+  font-size: 0.875rem;
+}
+
+.form-error:not(:empty) {
+  margin-top: 12px;
+}
+
 /* Settings */
 .section-header {
   display: flex;

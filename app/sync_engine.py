@@ -69,6 +69,11 @@ def _build_headers(user_agent: str) -> Dict[str, str]:
 
 async def fetch_html(client: httpx.AsyncClient, url: str) -> Tuple[int, str]:
     resp = await client.get(url, follow_redirects=True)
+    if resp.headers.get("cf-mitigated") == "challenge":
+        raise BotProtectionError(
+            f"Cloudflare requires verification for this page (HTTP {resp.status_code}). "
+            "The site must permit automated access for NovelOrbit to fetch it."
+        )
     return resp.status_code, resp.text
 
 

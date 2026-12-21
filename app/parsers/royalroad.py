@@ -122,12 +122,12 @@ class RoyalRoadParser(BaseParser):
         return urlunparse((scheme, netloc, path, "", "", ""))
 
     def check_bot_protection(self, html: str, status_code: int = 200) -> None:
-        super().check_bot_protection(html, status_code)
         if "Making sure you're not a bot!" in html or "Just a moment..." in html[:2000]:
             raise BotProtectionError(
-                "RoyalRoad returned a bot-verification page ('Making sure you're not a bot!'). "
-                "Try increasing the request delay or retrying later."
+                f"RoyalRoad requires verification for this page (HTTP {status_code}). "
+                "RoyalRoad must permit automated access for NovelOrbit to fetch it."
             )
+        super().check_bot_protection(html, status_code)
 
     def parse_book_page(self, html: str, url: str) -> BookMetadata:
         self.check_bot_protection(html)

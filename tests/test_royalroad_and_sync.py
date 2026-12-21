@@ -1,7 +1,10 @@
 import zipfile
+from functools import partial
 from pathlib import Path
 
+import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from app.database import db_session, init_db, update_settings
 from app.epub_builder import resolve_epub_path
@@ -142,6 +145,38 @@ def test_royalroad_bot_protection_detection():
         parser.parse_book_page(bot_html, SAMPLE_BOOK_URL)
 
 
+@pytest.mark.parametrize(
+    ("headers", "html", "provider"),
+    [
+        ({"cf-mitigated": "challenge"}, "Verification required", "Cloudflare"),
+        ({}, "<title>Just a moment...</title>", "RoyalRoad"),
+    ],
+)
+def test_add_book_reports_upstream_challenge(tmp_path, monkeypatch, headers, html, provider):
+    import app.database as db
+    from app.main import app
+
+    db_path = tmp_path / "challenge.db"
+    monkeypatch.setattr(db, "DB_PATH", db_path)
+    init_db(db_path)
+
+    def respond(request):
+        assert str(request.url) == SAMPLE_BOOK_URL
+        return httpx.Response(403, headers=headers, text=html)
+
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
+
+    client = TestClient(app)
+    try:
+        response = client.post("/api/books", json={"url": SAMPLE_BOOK_URL})
+        assert response.status_code == 502
+        assert f"{provider} requires verification for this page (HTTP 403)" in response.json()["detail"]
+        assert client.get("/api/books").json() == []
+    finally:
+        client.close()
+
+
 def test_stub_protection_ignore_and_epub_build(tmp_path: Path):
     db_path = tmp_path / "test.db"
     out_dir = tmp_path / "output"
@@ -241,7 +276,6 @@ def test_output_layouts():
 
 
 def test_fastapi_endpoints_smoke(tmp_path: Path, monkeypatch):
-    from fastapi.testclient import TestClient
     import app.config as cfg
     import app.database as db
     import app.main as main_mod

@@ -535,6 +535,8 @@ function closeModal(id) {
 // --- Event Listeners ---
 
 document.addEventListener("DOMContentLoaded", () => {
+  const addBookError = document.getElementById("addBookError");
+
   document.getElementById("brandHome").onclick = () => switchView("library");
 
   document.querySelectorAll(".nav-tab").forEach((tab) => {
@@ -546,6 +548,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.getElementById("openAddBookBtn").onclick = () => {
+    addBookError.textContent = "";
     document.getElementById("bookUrlInput").value = "";
     openModal("addBookModal");
     setTimeout(() => document.getElementById("bookUrlInput").focus(), 50);
@@ -555,6 +558,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("openAddBookBtn").click();
 
   document.getElementById("trySampleBtn").onclick = () => {
+    addBookError.textContent = "";
     document.getElementById("bookUrlInput").value =
       "https://www.royalroad.com/fiction/63759/super-supportive";
     openModal("addBookModal");
@@ -580,6 +584,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Add Book Form
   document.getElementById("addBookForm").onsubmit = async (e) => {
     e.preventDefault();
+    addBookError.textContent = "";
     const btn = document.getElementById("submitAddBookBtn");
     btn.disabled = true;
     btn.textContent = "Fetching book...";
@@ -596,7 +601,7 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast(`Added "${book.title}"!`, "success");
       openBookDetail(book.id);
     } catch (err) {
-      showToast(err.message, "error");
+      addBookError.textContent = err.message;
     } finally {
       btn.disabled = false;
       btn.textContent = "Add Book";
