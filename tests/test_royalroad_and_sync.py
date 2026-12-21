@@ -951,3 +951,54 @@ def test_webhook_notifier_dispatch(monkeypatch):
     assert len(sent) == 1
     assert "NovelOrbit Test Notification" in sent[0][1]
 
+
+def test_global_sync_queue_runs_books_strictly_sequentially(tmp_path, monkeypatch):
+    import asyncio
+    import app.sync_engine as sync_engine
+
+    db_file = tmp_path / "serial.db"
+    out_dir = tmp_path / "out"
+    init_db(db_file)
+    update_settings({"output_dir": str(out_dir), "request_delay_ms": "10"}, db_path=db_file)
+
+    with db_session(db_file) as conn:
+        b1 = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, created_at)
+            VALUES (?, 'RoyalRoad', 'Book One', 'Author A', '2026-01-01T00:00:00Z')
+            """,
+            ("https://www.royalroad.com/fiction/10001/book-one",),
+        ).lastrowid
+        b2 = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, created_at)
+            VALUES (?, 'RoyalRoad', 'Book Two', 'Author B', '2026-01-01T00:00:00Z')
+            """,
+            ("https://www.royalroad.com/fiction/10002/book-two",),
+        ).lastrowid
+
+    active = {"count": 0, "max_concurrent": 0}
+
+    async def fake_fetch_html(_client, url: str):
+        active["count"] += 1
+        active["max_concurrent"] = max(active["max_concurrent"], active["count"])
+        await asyncio.sleep(0.03)
+        active["count"] -= 1
+        if "/chapter/" not in url:
+            return 200, SAMPLE_FICTION_HTML
+        return 200, SAMPLE_CHAPTER_HTML
+
+    monkeypatch.setattr(sync_engine, "fetch_html", fake_fetch_html)
+
+    async def _run_both():
+        return await asyncio.gather(
+            sync_engine.sync_book(b1, db_path=db_file, schedule_retries=False),
+            sync_engine.sync_book(b2, db_path=db_file, schedule_retries=False),
+        )
+
+    res1, res2 = asyncio.run(_run_both())
+    assert res1["status"] == "ok"
+    assert res2["status"] == "ok"
+    assert active["max_concurrent"] == 1
+
+

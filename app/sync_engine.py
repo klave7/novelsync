@@ -31,6 +31,9 @@ class SyncProgress:
     def __init__(self) -> None:
         self._jobs: Dict[int, Dict[str, Any]] = {}
         self._locks: Dict[int, asyncio.Lock] = {}
+        self._locks_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._global_lock: Optional[asyncio.Lock] = None
+        self._global_lock_loop: Optional[asyncio.AbstractEventLoop] = None
         self._retries: Dict[int, Dict[str, Any]] = {}
         self._retry_tasks: Dict[int, asyncio.Task] = {}
         self._cancelled: Set[int] = set()
@@ -66,9 +69,26 @@ class SyncProgress:
         self._cancel_all = False
 
     def get_lock(self, book_id: int) -> asyncio.Lock:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None and self._locks_loop is not loop:
+            self._locks.clear()
+            self._locks_loop = loop
         if book_id not in self._locks:
             self._locks[book_id] = asyncio.Lock()
         return self._locks[book_id]
+
+    def get_global_lock(self) -> asyncio.Lock:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if self._global_lock is None or (loop is not None and self._global_lock_loop is not loop):
+            self._global_lock = asyncio.Lock()
+            self._global_lock_loop = loop
+        return self._global_lock
 
     def set_progress(
         self,
@@ -791,6 +811,38 @@ async def sync_book(
     sync_progress.clear_cancel(book_id)
 
     async with lock:
+        global_lock = sync_progress.get_global_lock()
+        if global_lock.locked():
+            sync_progress.set_progress(
+                book_id,
+                "queued",
+                0,
+                0,
+                "Queued — waiting for current sync to finish...",
+            )
+
+        async with global_lock:
+            if sync_progress.is_cancelled(book_id):
+                sync_progress.clear(book_id)
+                sync_progress.clear_cancel(book_id)
+                return {"status": "cancelled", "book_id": book_id, "downloaded": 0}
+            return await _run_sync_book_locked(
+                book_id=book_id,
+                db_path=db_path,
+                retry_attempt=retry_attempt,
+                schedule_retries=schedule_retries,
+                error_logs_dir=error_logs_dir,
+            )
+
+
+async def _run_sync_book_locked(
+    book_id: int,
+    db_path: Optional[Path] = None,
+    retry_attempt: int = 0,
+    schedule_retries: bool = True,
+    error_logs_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    if True:
         with db_session(db_path) as conn:
             book_row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
             if not book_row:
@@ -1234,6 +1286,30 @@ async def refetch_chapters(
     sync_progress.clear_cancel(book_id)
 
     async with lock:
+        global_lock = sync_progress.get_global_lock()
+        if global_lock.locked():
+            sync_progress.set_progress(
+                book_id,
+                "queued",
+                0,
+                0,
+                "Queued — waiting for current sync to finish...",
+            )
+
+        async with global_lock:
+            if sync_progress.is_cancelled(book_id):
+                sync_progress.clear(book_id)
+                sync_progress.clear_cancel(book_id)
+                return {"status": "cancelled", "book_id": book_id, "refetched": 0, "failed": 0}
+            return await _run_refetch_chapters_locked(book_id, chapter_ids, db_path=db_path)
+
+
+async def _run_refetch_chapters_locked(
+    book_id: int,
+    chapter_ids: List[int],
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    if True:
         with db_session(db_path) as conn:
             book_row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
             if not book_row:

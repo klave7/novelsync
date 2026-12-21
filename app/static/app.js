@@ -205,7 +205,9 @@ function renderLibrary() {
         : `<div class="book-cover" data-open-book="${book.id}">${escapeHtml(initials)}</div>`;
 
       const statusBadge =
-        book.status === "syncing"
+        book.progress && book.progress.phase === "queued"
+          ? `<span class="badge badge-amber">Queued</span>`
+          : book.status === "syncing"
           ? `<span class="badge badge-site">Syncing...</span>`
           : book.pending_retry
           ? `<span class="badge badge-amber" title="Automatic retry scheduled">Retry ${book.pending_retry.attempt}/${book.pending_retry.max_attempts} @ ${formatDate(book.pending_retry.run_at)}</span>`
