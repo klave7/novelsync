@@ -1271,6 +1271,67 @@ def test_immutable_volumes_combinable_split_and_hold_epub_updates(tmp_path, monk
     assert built is not None and built.is_file()
 
 
+def test_pause_and_resume_manual_sync_without_affecting_scheduled(tmp_path, monkeypatch):
+    import asyncio
+    import app.sync_engine as sync_engine
+
+    db_file = tmp_path / "pause_test.db"
+    out_dir = tmp_path / "out"
+    init_db(db_file)
+    update_settings({"output_dir": str(out_dir), "request_delay_ms": "10"}, db_path=db_file)
+
+    with db_session(db_file) as conn:
+        bid = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, created_at)
+            VALUES (?, 'RoyalRoad', 'Super Supportive', 'Sleyca', '2026-01-01T00:00:00Z')
+            """,
+            (SAMPLE_BOOK_URL,),
+        ).lastrowid
+
+    seen_paused = {"yes": False}
+    ch_fetches = {"n": 0}
+
+    async def fake_fetch(_client, url: str):
+        if "/chapter/" not in url:
+            return 200, SAMPLE_FICTION_HTML
+        ch_fetches["n"] += 1
+        if ch_fetches["n"] == 1:
+            sync_engine.sync_progress.pause_book(bid)
+        return 200, SAMPLE_CHAPTER_HTML
+
+    monkeypatch.setattr(sync_engine, "fetch_html", fake_fetch)
+
+    async def run_scenario():
+        task = asyncio.create_task(
+            sync_engine.sync_book(bid, db_path=db_file, schedule_retries=False, is_manual=True)
+        )
+        # Wait until it enters paused phase
+        for _ in range(40):
+            prog = sync_engine.sync_progress.get(bid)
+            if prog and prog.get("phase") == "paused":
+                seen_paused["yes"] = True
+                break
+            await asyncio.sleep(0.05)
+        sync_engine.sync_progress.resume_book(bid)
+        return await task
+
+    res = asyncio.run(run_scenario())
+    assert seen_paused["yes"] is True
+    assert res["status"] == "ok"
+    assert res["downloaded"] >= 2
+
+    # Scheduled sync (is_manual=False) should NOT pause even when manual_paused is True
+    sync_engine.sync_progress.pause_manual_all()
+    try:
+        res_sched = asyncio.run(
+            sync_engine.sync_book(bid, db_path=db_file, schedule_retries=False, is_manual=False)
+        )
+        assert res_sched["status"] == "ok"
+    finally:
+        sync_engine.sync_progress.resume_manual_all()
+
+
 
 
 

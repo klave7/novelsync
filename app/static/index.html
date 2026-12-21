@@ -26,6 +26,9 @@
       </nav>
 
       <div class="topbar-actions">
+        <button class="btn btn-warning hidden" id="pauseAllBtn" title="Pause or resume manual syncs (does not affect scheduled daily syncs)">
+          ⏸ Pause Sync
+        </button>
         <button class="btn btn-danger hidden" id="cancelAllBtn" title="Cancel all active syncs">
           ✕ Cancel Syncs
         </button>
@@ -110,6 +113,7 @@
           <span id="detailProgressText">Syncing...</span>
           <div style="display:flex; align-items:center; gap:10px;">
             <span id="detailProgressCount"></span>
+            <button type="button" class="btn btn-warning btn-sm hidden" id="detailPauseSyncBtn">⏸ Pause</button>
             <button type="button" class="btn btn-danger btn-sm" id="detailCancelSyncBtn">✕ Cancel</button>
           </div>
         </div>

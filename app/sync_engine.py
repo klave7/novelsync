@@ -44,6 +44,62 @@ class SyncProgress:
         self._retry_tasks: Dict[int, asyncio.Task] = {}
         self._cancelled: Set[int] = set()
         self._cancel_all: bool = False
+        self._manual_paused: bool = False
+        self._paused_books: Set[int] = set()
+
+    def pause_manual_all(self) -> bool:
+        self._manual_paused = True
+        return True
+
+    def resume_manual_all(self) -> bool:
+        self._manual_paused = False
+        self._paused_books.clear()
+        return True
+
+    def pause_book(self, book_id: int) -> bool:
+        if book_id in self._jobs:
+            self._paused_books.add(book_id)
+            return True
+        return False
+
+    def resume_book(self, book_id: int) -> bool:
+        was_paused = self._manual_paused or (book_id in self._paused_books)
+        self._paused_books.discard(book_id)
+        if self._manual_paused:
+            self._manual_paused = False
+        return was_paused
+
+    def is_paused(self, book_id: Optional[int] = None) -> bool:
+        return self._manual_paused or (book_id is not None and book_id in self._paused_books)
+
+    def is_manual_paused(self) -> bool:
+        return self._manual_paused
+
+    def clear_pause(self, book_id: int) -> None:
+        self._paused_books.discard(book_id)
+
+    async def wait_if_paused(self, book_id: int, is_manual: bool = True) -> bool:
+        """
+        Pause cooperative manual syncs until resumed or cancelled.
+        Scheduled daily syncs (is_manual=False) never pause here.
+        Returns True if cancelled while paused, False otherwise.
+        """
+        if not is_manual:
+            return False
+        if not self.is_paused(book_id):
+            return self.is_cancelled(book_id)
+        prev = self._jobs.get(book_id) or {}
+        self.set_progress(
+            book_id,
+            "paused",
+            prev.get("current", 0),
+            prev.get("total", 0),
+            "Paused — click Resume to continue...",
+            is_manual=True,
+        )
+        while self.is_paused(book_id) and not self.is_cancelled(book_id):
+            await asyncio.sleep(0.2)
+        return self.is_cancelled(book_id)
 
     def request_cancel(self, book_id: int) -> bool:
         self.cancel_retry(book_id)
@@ -103,6 +159,7 @@ class SyncProgress:
         current: int = 0,
         total: int = 0,
         message: str = "",
+        is_manual: bool = True,
     ) -> None:
         self._jobs[book_id] = {
             "book_id": book_id,
@@ -110,6 +167,8 @@ class SyncProgress:
             "current": current,
             "total": total,
             "message": message,
+            "is_manual": is_manual,
+            "paused": phase == "paused",
         }
 
     def clear(self, book_id: int) -> None:
@@ -805,6 +864,7 @@ async def sync_book(
     retry_attempt: int = 0,
     schedule_retries: bool = True,
     error_logs_dir: Optional[Path] = None,
+    is_manual: bool = True,
 ) -> Dict[str, Any]:
     """
     Check a book for new chapters, preserve any upstream-removed chapters,
@@ -818,6 +878,7 @@ async def sync_book(
 
     sync_progress.cancel_retry(book_id)
     sync_progress.clear_cancel(book_id)
+    sync_progress.clear_pause(book_id)
 
     async with lock:
         global_lock = sync_progress.get_global_lock()
@@ -828,12 +889,14 @@ async def sync_book(
                 0,
                 0,
                 "Queued — waiting for current sync to finish...",
+                is_manual=is_manual,
             )
 
         async with global_lock:
-            if sync_progress.is_cancelled(book_id):
+            if await sync_progress.wait_if_paused(book_id, is_manual=is_manual) or sync_progress.is_cancelled(book_id):
                 sync_progress.clear(book_id)
                 sync_progress.clear_cancel(book_id)
+                sync_progress.clear_pause(book_id)
                 return {"status": "cancelled", "book_id": book_id, "downloaded": 0}
             apply_flaresolverr_setting(get_all_settings(db_path))
             if flaresolverr.enabled:
@@ -846,6 +909,7 @@ async def sync_book(
                     retry_attempt=retry_attempt,
                     schedule_retries=schedule_retries,
                     error_logs_dir=error_logs_dir,
+                    is_manual=is_manual,
                 )
 
 
@@ -855,6 +919,7 @@ async def _run_sync_book_locked(
     retry_attempt: int = 0,
     schedule_retries: bool = True,
     error_logs_dir: Optional[Path] = None,
+    is_manual: bool = True,
 ) -> Dict[str, Any]:
     if True:
         with db_session(db_path) as conn:
@@ -912,7 +977,7 @@ async def _run_sync_book_locked(
         last_tb = ""
 
         try:
-            sync_progress.set_progress(book_id, "checking", 0, 0, "Checking table of contents...")
+            sync_progress.set_progress(book_id, "checking", 0, 0, "Checking table of contents...", is_manual=is_manual)
 
             async with httpx.AsyncClient(headers=headers, timeout=30.0) as client:
                 status, html_text = await fetch_html(client, book["source_url"])
@@ -1043,6 +1108,9 @@ async def _run_sync_book_locked(
                     )
 
                 for idx, ch in enumerate(pending, start=1):
+                    if await sync_progress.wait_if_paused(book_id, is_manual=is_manual):
+                        was_cancelled = True
+                        break
                     if sync_progress.is_cancelled(book_id):
                         was_cancelled = True
                         break
@@ -1052,6 +1120,7 @@ async def _run_sync_book_locked(
                         idx,
                         total_pending,
                         f"Downloading ({idx}/{total_pending}): {ch['title']}",
+                        is_manual=is_manual,
                     )
                     last_failed_chapter = ch
                     try:
@@ -1300,6 +1369,7 @@ async def _run_sync_book_locked(
         finally:
             sync_progress.clear(book_id)
             sync_progress.clear_cancel(book_id)
+            sync_progress.clear_pause(book_id)
 
 
 async def refetch_chapters(
@@ -1470,12 +1540,14 @@ async def _run_refetch_chapters_locked(
         finally:
             sync_progress.clear(book_id)
             sync_progress.clear_cancel(book_id)
+            sync_progress.clear_pause(book_id)
 
 
 async def sync_all_books(
     only_auto_sync: bool = True,
     exclude_custom_schedule: bool = False,
     db_path: Optional[Path] = None,
+    is_manual: bool = True,
 ) -> List[Dict[str, Any]]:
     sync_progress.reset_cancel_all()
     with db_session(db_path) as conn:
@@ -1498,6 +1570,9 @@ async def sync_all_books(
 
     results = []
     for idx, bid in enumerate(book_ids):
+        if is_manual:
+            while sync_progress.is_manual_paused() and not sync_progress.is_cancel_all():
+                await asyncio.sleep(0.2)
         if sync_progress.is_cancel_all():
             break
         if flaresolverr.enabled:
@@ -1510,7 +1585,7 @@ async def sync_all_books(
                 break
             if idx > 0 and flaresolverr.book_delay_seconds:
                 await asyncio.sleep(flaresolverr.book_delay_seconds)  # be gentle between books
-        res = await sync_book(bid, db_path=db_path)
+        res = await sync_book(bid, db_path=db_path, is_manual=is_manual)
         results.append(res)
     sync_progress.reset_cancel_all()
     return results

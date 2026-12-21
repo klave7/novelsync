@@ -110,7 +110,11 @@ class SyncScheduler:
 
     async def _run_daily_sync(self) -> None:
         add_log("Starting scheduled daily sync for monitored books...", level="info")
-        results = await sync_all_books(only_auto_sync=True, exclude_custom_schedule=True)
+        results = await sync_all_books(
+            only_auto_sync=True,
+            exclude_custom_schedule=True,
+            is_manual=False,
+        )
         total_dl = sum(r.get("downloaded", 0) for r in results if isinstance(r, dict))
         add_log(
             f"Daily sync finished: checked {len(results)} book(s), downloaded {total_dl} new chapter(s).",
@@ -123,7 +127,7 @@ class SyncScheduler:
             level="info",
             book_id=book_id,
         )
-        await sync_book(book_id)
+        await sync_book(book_id, is_manual=False)
 
 
 sync_scheduler = SyncScheduler()

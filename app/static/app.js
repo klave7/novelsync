@@ -16,6 +16,7 @@ const state = {
   previewMode: "cleaned",
   globalSettings: {},
   nextSyncAt: null,
+  manualSyncPaused: false,
   pollTimer: null,
 };
 
@@ -161,6 +162,7 @@ async function loadLibrary() {
     const [books, status] = await Promise.all([api("/api/books"), api("/api/status")]);
     state.books = books;
     state.nextSyncAt = status.next_sync_at;
+    state.manualSyncPaused = Boolean(status.manual_sync_paused);
     renderLibrary();
     ensurePolling(books.some((b) => b.status === "syncing" || b.progress));
   } catch (err) {
@@ -177,6 +179,20 @@ function renderLibrary() {
   const totalIncluded = state.books.reduce((s, b) => s + (b.included_chapters || 0), 0);
   const totalArchived = state.books.reduce((s, b) => s + (b.archived_chapters || 0), 0);
   const anySyncing = state.books.some((b) => b.status === "syncing" || b.progress);
+  const anyManualSyncing = state.books.some(
+    (b) => b.progress && b.progress.is_manual !== false
+  );
+  const anyManualPaused =
+    state.manualSyncPaused ||
+    state.books.some((b) => b.progress && b.progress.phase === "paused");
+
+  const pauseAllBtn = document.getElementById("pauseAllBtn");
+  if (pauseAllBtn) {
+    pauseAllBtn.classList.toggle("hidden", !anyManualSyncing && !anyManualPaused);
+    pauseAllBtn.textContent = anyManualPaused ? "▶ Resume Sync" : "⏸ Pause Sync";
+    pauseAllBtn.classList.toggle("btn-primary", anyManualPaused);
+    pauseAllBtn.classList.toggle("btn-warning", !anyManualPaused);
+  }
 
   const cancelAllBtn = document.getElementById("cancelAllBtn");
   if (cancelAllBtn) {
@@ -253,7 +269,9 @@ function renderLibrary() {
         : `<div class="book-cover" data-open-book="${book.id}">${escapeHtml(initials)}</div>`;
 
       const statusBadge =
-        book.progress && book.progress.phase === "queued"
+        book.progress && book.progress.phase === "paused"
+          ? `<span class="badge badge-amber">Paused</span>`
+          : book.progress && book.progress.phase === "queued"
           ? `<span class="badge badge-amber">Queued</span>`
           : book.status === "syncing"
           ? `<span class="badge badge-site">Syncing...</span>`
@@ -293,6 +311,8 @@ function renderLibrary() {
       }
 
       const isSyncing = book.status === "syncing" || Boolean(book.progress);
+      const isManualSync = Boolean(book.progress && book.progress.is_manual !== false);
+      const isPausedSync = Boolean(book.progress && book.progress.phase === "paused");
       const lastUpdate = formatLastUpdateAgo(book.last_chapter_published_at);
 
       return `
@@ -324,7 +344,13 @@ function renderLibrary() {
             <div style="display:flex; gap:6px;">
               ${
                 isSyncing
-                  ? `<button class="btn btn-danger btn-sm" data-cancel-book="${book.id}">✕ Cancel</button>`
+                  ? `${
+                      isManualSync
+                        ? isPausedSync
+                          ? `<button class="btn btn-primary btn-sm" data-resume-book="${book.id}">▶ Resume</button>`
+                          : `<button class="btn btn-warning btn-sm" data-pause-book="${book.id}">⏸ Pause</button>`
+                        : ""
+                    }<button class="btn btn-danger btn-sm" data-cancel-book="${book.id}">✕ Cancel</button>`
                   : `<button class="btn btn-secondary btn-sm" data-sync-book="${book.id}">↻ Sync</button>`
               }
               ${
@@ -533,6 +559,7 @@ function renderBookDetail() {
 
   // Progress banner
   const banner = document.getElementById("detailProgressBanner");
+  const pauseBtn = document.getElementById("detailPauseSyncBtn");
   if (b.progress) {
     banner.classList.remove("hidden");
     document.getElementById("detailProgressText").textContent = b.progress.message || "Syncing...";
@@ -541,6 +568,29 @@ function renderBookDetail() {
     const pct =
       b.progress.total > 0 ? Math.round((b.progress.current / b.progress.total) * 100) : 25;
     document.getElementById("detailProgressFill").style.width = `${pct}%`;
+
+    if (pauseBtn) {
+      const isManual = b.progress.is_manual !== false;
+      const isPaused = b.progress.phase === "paused";
+      pauseBtn.classList.toggle("hidden", !isManual);
+      pauseBtn.textContent = isPaused ? "▶ Resume" : "⏸ Pause";
+      pauseBtn.classList.toggle("btn-primary", isPaused);
+      pauseBtn.classList.toggle("btn-warning", !isPaused);
+      pauseBtn.onclick = async () => {
+        try {
+          if (isPaused) {
+            await api(`/api/books/${b.id}/resume`, { method: "POST" });
+            showToast("Sync resumed!", "info");
+          } else {
+            await api(`/api/books/${b.id}/pause`, { method: "POST" });
+            showToast("Pausing sync after current chapter...", "warning");
+          }
+          await refreshBookDetail({ isPoll: true });
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    }
   } else {
     banner.classList.add("hidden");
   }
@@ -1132,6 +1182,26 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
+  document.getElementById("pauseAllBtn").onclick = async () => {
+    try {
+      const anyPaused =
+        state.manualSyncPaused ||
+        state.books.some((b) => b.progress && b.progress.phase === "paused");
+      if (anyPaused) {
+        await api("/api/sync-all/resume", { method: "POST" });
+        state.manualSyncPaused = false;
+        showToast("Manual syncs resumed!", "info");
+      } else {
+        await api("/api/sync-all/pause", { method: "POST" });
+        state.manualSyncPaused = true;
+        showToast("Pausing manual syncs after current chapter...", "warning");
+      }
+      if (state.view === "library") loadLibrary();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
   document.getElementById("cancelAllBtn").onclick = async () => {
     try {
       await api("/api/sync-all/cancel", { method: "POST" });
@@ -1193,6 +1263,30 @@ document.addEventListener("DOMContentLoaded", () => {
     const openEl = e.target.closest("[data-open-book]");
     if (openEl) {
       openBookDetail(Number(openEl.dataset.openBook));
+      return;
+    }
+    const pauseEl = e.target.closest("[data-pause-book]");
+    if (pauseEl) {
+      const id = Number(pauseEl.dataset.pauseBook);
+      try {
+        await api(`/api/books/${id}/pause`, { method: "POST" });
+        showToast("Pausing sync after current chapter...", "warning");
+        setTimeout(loadLibrary, 300);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      return;
+    }
+    const resumeEl = e.target.closest("[data-resume-book]");
+    if (resumeEl) {
+      const id = Number(resumeEl.dataset.resumeBook);
+      try {
+        await api(`/api/books/${id}/resume`, { method: "POST" });
+        showToast("Sync resumed!", "info");
+        setTimeout(loadLibrary, 300);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
       return;
     }
     const cancelEl = e.target.closest("[data-cancel-book]");

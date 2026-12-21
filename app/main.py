@@ -403,10 +403,34 @@ def cancel_book_sync(book_id: int) -> Dict[str, Any]:
     return {"cancelled": cancelled, "book_id": book_id}
 
 
+@app.post("/api/books/{book_id}/pause")
+def pause_book_sync(book_id: int) -> Dict[str, Any]:
+    paused = sync_progress.pause_book(book_id)
+    return {"paused": paused, "book_id": book_id}
+
+
+@app.post("/api/books/{book_id}/resume")
+def resume_book_sync(book_id: int) -> Dict[str, Any]:
+    resumed = sync_progress.resume_book(book_id)
+    return {"resumed": resumed, "book_id": book_id}
+
+
 @app.post("/api/sync-all")
 async def trigger_sync_all() -> Dict[str, Any]:
-    asyncio.create_task(sync_all_books(only_auto_sync=False))
+    asyncio.create_task(sync_all_books(only_auto_sync=False, is_manual=True))
     return {"started": True}
+
+
+@app.post("/api/sync-all/pause")
+def pause_manual_syncs() -> Dict[str, Any]:
+    sync_progress.pause_manual_all()
+    return {"paused": True}
+
+
+@app.post("/api/sync-all/resume")
+def resume_manual_syncs() -> Dict[str, Any]:
+    sync_progress.resume_manual_all()
+    return {"paused": False}
 
 
 @app.post("/api/sync-all/cancel")
@@ -978,6 +1002,7 @@ def system_status() -> Dict[str, Any]:
         "active_jobs": sync_progress.all_active(),
         "pending_retries": sync_progress.all_retries(),
         "next_sync_at": sync_scheduler.next_run_time(),
+        "manual_sync_paused": sync_progress.is_manual_paused(),
     }
 
 
