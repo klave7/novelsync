@@ -6,6 +6,7 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", str(BASE_DIR / "data")))
 DEFAULT_OUTPUT_DIR = os.environ.get("OUTPUT_DIR", str(BASE_DIR / "output"))
 DB_PATH = DATA_DIR / "novelorbit.db"
 COVERS_DIR = DATA_DIR / "covers"
+ERROR_LOGS_DIR = DATA_DIR / "error_logs"
 # Optional FlareSolverr endpoint (e.g. http://flaresolverr:8191) used to bypass Cloudflare challenges.
 FLARESOLVERR_URL = os.environ.get("FLARESOLVERR_URL", "").rstrip("/")
 FLARESOLVERR_TIMEOUT_MS = int(os.environ.get("FLARESOLVERR_TIMEOUT_MS", "60000"))
@@ -17,6 +18,9 @@ DEFAULT_SETTINGS = {
     "download_on_add": "false",  # false = add book & inspect settings before downloading
     "sync_enabled": "true",
     "sync_time": "04:00",  # HH:MM 24-hour format
+    "retry_on_error": "true",
+    "retry_delay_minutes": "5",
+    "retry_max_attempts": "3",
     "request_delay_ms": "1200",  # polite delay between chapter fetches
     "remove_author_notes": "true",
     "remove_watermarks": "true",
@@ -67,4 +71,5 @@ BOOK_OVERRIDE_KEYS = {
 def ensure_dirs() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     COVERS_DIR.mkdir(parents=True, exist_ok=True)
+    ERROR_LOGS_DIR.mkdir(parents=True, exist_ok=True)
     Path(DEFAULT_OUTPUT_DIR).mkdir(parents=True, exist_ok=True)

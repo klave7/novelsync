@@ -153,6 +153,8 @@ function renderLibrary() {
       const statusBadge =
         book.status === "syncing"
           ? `<span class="badge badge-site">Syncing...</span>`
+          : book.pending_retry
+          ? `<span class="badge badge-amber" title="Automatic retry scheduled">Retry ${book.pending_retry.attempt}/${book.pending_retry.max_attempts} @ ${formatDate(book.pending_retry.run_at)}</span>`
           : book.status === "error"
           ? `<span class="badge badge-error" title="${escapeHtml(book.last_error)}">Error</span>`
           : `<span class="badge badge-ok">Ready</span>`;
@@ -211,6 +213,11 @@ function renderLibrary() {
               <button class="btn btn-secondary btn-sm" data-sync-book="${book.id}" ${book.status === "syncing" ? "disabled" : ""}>
                 ↻ Sync
               </button>
+              ${
+                book.has_error_log
+                  ? `<a class="btn btn-danger btn-sm" href="/api/books/${book.id}/error-log" title="Download troubleshooting log">↓ Log</a>`
+                  : ""
+              }
               ${
                 book.has_epub
                   ? `<a class="btn btn-primary btn-sm" href="/api/books/${book.id}/epub">↓ EPUB</a>`
@@ -301,6 +308,10 @@ function renderBookDetail() {
     ? `<div class="help-text" style="color:#f87171; margin-top:6px;">Last error: ${escapeHtml(b.last_error)}</div>`
     : "";
 
+  const retryLine = b.pending_retry
+    ? `<div class="help-text" style="color:#fbbf24; margin-top:4px;">⏳ Automatic retry ${b.pending_retry.attempt}/${b.pending_retry.max_attempts} scheduled for ${formatDate(b.pending_retry.run_at)}</div>`
+    : "";
+
   const epubLine = b.epub_path
     ? `<div class="help-text">EPUB path: <code>${escapeHtml(b.epub_path)}</code></div>`
     : `<div class="help-text">EPUB not built yet.</div>`;
@@ -322,6 +333,7 @@ function renderBookDetail() {
       ${b.description ? `<div class="detail-desc">${escapeHtml(b.description)}</div>` : ""}
       ${epubLine}
       ${errorLine}
+      ${retryLine}
       <div class="detail-actions">
         <button class="btn btn-primary btn-sm" id="detailSyncBtn" ${b.status === "syncing" ? "disabled" : ""}>
           ${b.downloaded_chapters === 0 ? "↓ Download Chapters" : "↻ Check for Updates"}
@@ -330,6 +342,7 @@ function renderBookDetail() {
           ⚙ Rebuild EPUB
         </button>
         ${b.has_epub ? `<a class="btn btn-secondary btn-sm" href="/api/books/${b.id}/epub">↓ Download EPUB</a>` : ""}
+        ${b.has_error_log ? `<a class="btn btn-danger btn-sm" href="/api/books/${b.id}/error-log">↓ Download Error Log</a>` : ""}
         <label class="form-check" style="margin:0 8px;">
           <input type="checkbox" id="detailAutoSyncToggle" ${b.auto_sync ? "checked" : ""} />
           <span>Daily Auto-Sync</span>
@@ -472,7 +485,32 @@ function updateBulkBar() {
 
 async function loadLogs() {
   try {
-    const logs = await api("/api/logs?limit=150");
+    const [logs, errorFiles] = await Promise.all([
+      api("/api/logs?limit=150"),
+      api("/api/error-logs"),
+    ]);
+
+    const filesCard = document.getElementById("errorLogFilesCard");
+    const filesList = document.getElementById("errorLogFilesList");
+    if (errorFiles && errorFiles.length > 0) {
+      filesCard.classList.remove("hidden");
+      filesList.innerHTML = errorFiles
+        .map(
+          (f) => `
+            <div class="log-item" style="justify-content:space-between; align-items:center;">
+              <div>
+                <strong>${escapeHtml(f.filename)}</strong>
+                <span class="help-text" style="display:inline; margin-left:8px;">(${Math.max(1, Math.round(f.size_bytes / 1024))} KB)</span>
+              </div>
+              <a class="btn btn-danger btn-sm" href="/api/error-logs/${encodeURIComponent(f.filename)}">↓ Download Log</a>
+            </div>
+          `
+        )
+        .join("");
+    } else {
+      filesCard.classList.add("hidden");
+    }
+
     const container = document.getElementById("logsList");
     if (logs.length === 0) {
       container.innerHTML = `<div class="help-text">No activity logged yet.</div>`;
@@ -648,6 +686,9 @@ async function loadSettings() {
     document.getElementById("set_sync_enabled").checked = s.sync_enabled === "true";
     document.getElementById("set_sync_time").value = s.sync_time || "04:00";
     document.getElementById("set_request_delay_ms").value = s.request_delay_ms || "1200";
+    document.getElementById("set_retry_on_error").checked = s.retry_on_error !== "false";
+    document.getElementById("set_retry_delay_minutes").value = s.retry_delay_minutes || "5";
+    document.getElementById("set_retry_max_attempts").value = s.retry_max_attempts || "3";
     document.getElementById("set_remove_author_notes").checked =
       s.remove_author_notes === "true";
     document.getElementById("set_remove_watermarks").checked = s.remove_watermarks === "true";
@@ -1116,6 +1157,9 @@ document.addEventListener("DOMContentLoaded", () => {
       sync_enabled: String(document.getElementById("set_sync_enabled").checked),
       sync_time: document.getElementById("set_sync_time").value || "04:00",
       request_delay_ms: document.getElementById("set_request_delay_ms").value || "1200",
+      retry_on_error: String(document.getElementById("set_retry_on_error").checked),
+      retry_delay_minutes: document.getElementById("set_retry_delay_minutes").value || "5",
+      retry_max_attempts: document.getElementById("set_retry_max_attempts").value || "3",
       remove_author_notes: String(document.getElementById("set_remove_author_notes").checked),
       remove_watermarks: String(document.getElementById("set_remove_watermarks").checked),
       remove_site_spam: String(document.getElementById("set_remove_site_spam").checked),

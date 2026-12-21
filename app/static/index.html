@@ -313,6 +313,10 @@
         <h2>Activity Logs</h2>
         <button class="btn btn-secondary btn-sm" id="refreshLogsBtn">↻ Refresh</button>
       </div>
+      <div id="errorLogFilesCard" class="card hidden" style="margin-bottom: 16px;">
+        <h3 style="margin-bottom: 8px; font-size: 1rem;">Diagnostic Error Logs (Download to Troubleshoot)</h3>
+        <div id="errorLogFilesList" class="logs-list"></div>
+      </div>
       <div class="card">
         <div id="logsList" class="logs-list"></div>
       </div>
@@ -381,8 +385,23 @@
           <div class="form-group">
             <label for="set_request_delay_ms">Delay Between Chapter Requests (ms)</label>
             <input type="number" id="set_request_delay_ms" name="request_delay_ms" class="input" min="300" max="15000" step="100" />
-            <small class="help-text">Polite delay (default 1200 ms) helps avoid RoyalRoad rate-limiting.</small>
+            <small class="help-text">Polite delay (default 1200 ms) helps avoid site rate-limiting.</small>
           </div>
+          <div class="form-check" style="margin-top: 14px;">
+            <input type="checkbox" id="set_retry_on_error" name="retry_on_error" />
+            <label for="set_retry_on_error">Automatically retry failed syncs</label>
+          </div>
+          <div class="form-row-2">
+            <div class="form-group" style="margin-bottom:0;">
+              <label for="set_retry_delay_minutes">Retry Delay (minutes)</label>
+              <input type="number" id="set_retry_delay_minutes" name="retry_delay_minutes" class="input" min="1" max="120" step="1" />
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label for="set_retry_max_attempts">Max Retry Attempts</label>
+              <input type="number" id="set_retry_max_attempts" name="retry_max_attempts" class="input" min="1" max="10" step="1" />
+            </div>
+          </div>
+          <small class="help-text">If sync still cannot progress past a chapter after retries, a downloadable diagnostic log is dumped.</small>
         </div>
 
         <div class="card settings-card">

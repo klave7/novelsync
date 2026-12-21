@@ -1,5 +1,8 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
+import json
 import random
+import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -7,12 +10,13 @@ from urllib.parse import urlparse
 import httpx
 
 from app.cleaner import clean_chapter_html
-from app.config import COVERS_DIR, FLARESOLVERR_TIMEOUT_MS, FLARESOLVERR_URL
+from app.config import COVERS_DIR, ERROR_LOGS_DIR, FLARESOLVERR_TIMEOUT_MS, FLARESOLVERR_URL
 from app.database import (
     add_log,
     db_session,
     get_all_settings,
     get_effective_book_settings,
+    get_logs,
     utc_now_iso,
 )
 from app.epub_builder import build_epub
@@ -20,11 +24,13 @@ from app.parsers import BotProtectionError, ParseError, registry
 
 
 class SyncProgress:
-    """In-memory live progress tracker for active book syncs."""
+    """In-memory live progress & retry tracker for active book syncs."""
 
     def __init__(self) -> None:
         self._jobs: Dict[int, Dict[str, Any]] = {}
         self._locks: Dict[int, asyncio.Lock] = {}
+        self._retries: Dict[int, Dict[str, Any]] = {}
+        self._retry_tasks: Dict[int, asyncio.Task] = {}
 
     def get_lock(self, book_id: int) -> asyncio.Lock:
         if book_id not in self._locks:
@@ -55,6 +61,38 @@ class SyncProgress:
 
     def all_active(self) -> Dict[int, Dict[str, Any]]:
         return dict(self._jobs)
+
+    def cancel_retry(self, book_id: int) -> None:
+        task = self._retry_tasks.pop(book_id, None)
+        if task and not task.done():
+            task.cancel()
+        self._retries.pop(book_id, None)
+
+    def set_retry(
+        self,
+        book_id: int,
+        attempt: int,
+        max_attempts: int,
+        delay_minutes: int,
+        run_at_iso: str,
+        task: Optional[asyncio.Task] = None,
+    ) -> None:
+        self.cancel_retry(book_id)
+        self._retries[book_id] = {
+            "book_id": book_id,
+            "attempt": attempt,
+            "max_attempts": max_attempts,
+            "delay_minutes": delay_minutes,
+            "run_at": run_at_iso,
+        }
+        if task is not None:
+            self._retry_tasks[book_id] = task
+
+    def get_retry(self, book_id: int) -> Optional[Dict[str, Any]]:
+        return self._retries.get(book_id)
+
+    def all_retries(self) -> Dict[int, Dict[str, Any]]:
+        return dict(self._retries)
 
 
 sync_progress = SyncProgress()
@@ -452,17 +490,165 @@ async def add_book_from_url(
         return dict(row)
 
 
+def write_diagnostic_error_log(
+    book: Dict[str, Any],
+    parser: Any,
+    effective_settings: Dict[str, str],
+    error_message: str,
+    retry_attempt: int,
+    max_attempts: int,
+    failed_chapter: Optional[Dict[str, Any]] = None,
+    http_status: Optional[int] = None,
+    html_snippet: str = "",
+    tb_text: str = "",
+    db_path: Optional[Path] = None,
+    logs_dir: Optional[Path] = None,
+) -> Path:
+    """
+    Dump a comprehensive, downloadable plain-text diagnostic log file when a sync
+    cannot progress past a single chapter (or book page) after retries.
+    """
+    out_dir = logs_dir or ERROR_LOGS_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    log_path = out_dir / f"book_{book['id']}_{ts}.log"
+
+    recent_logs = get_logs(limit=30, book_id=book["id"], db_path=db_path)
+    safe_settings = {
+        k: v for k, v in effective_settings.items() if k not in ("flaresolverr_url",)
+    }
+
+    lines = [
+        "=== NovelOrbit Diagnostic Troubleshooting Log ===",
+        f"Generated At (UTC): {utc_now_iso()}",
+        f"Book ID:            {book['id']}",
+        f"Book Title:         {book.get('title', '')}",
+        f"Author:             {book.get('author', '')}",
+        f"Source URL:         {book.get('source_url', '')}",
+        f"Site / Parser:      {getattr(parser, 'site_name', 'Unknown')} ({type(parser).__name__ if parser else 'None'})",
+        f"Retry Attempts:     {retry_attempt} / {max_attempts}",
+        "",
+        "--- Failure Summary ---",
+        f"Error:              {error_message}",
+        f"HTTP Status:        {http_status if http_status is not None else 'N/A'}",
+    ]
+
+    if failed_chapter:
+        lines.extend(
+            [
+                "",
+                "--- Stuck Chapter ---",
+                f"Chapter Order #:    {failed_chapter.get('chapter_order', '')}",
+                f"Chapter DB ID:      {failed_chapter.get('id', '')}",
+                f"Chapter Title:      {failed_chapter.get('title', '')}",
+                f"Chapter URL:        {failed_chapter.get('source_url', '')}",
+            ]
+        )
+
+    parser_cfg = getattr(parser, "config", None)
+    if isinstance(parser_cfg, dict):
+        lines.extend(
+            [
+                "",
+                "--- Custom Parser JSON Config ---",
+                json.dumps(parser_cfg, indent=2),
+            ]
+        )
+
+    lines.extend(
+        [
+            "",
+            "--- Effective Book Settings ---",
+            json.dumps(safe_settings, indent=2),
+        ]
+    )
+
+    if tb_text.strip():
+        lines.extend(["", "--- Python Traceback ---", tb_text.strip()])
+
+    if recent_logs:
+        lines.append("")
+        lines.append("--- Recent Book Activity Logs ---")
+        for entry in recent_logs:
+            lines.append(
+                f"[{entry.get('created_at', '')}] [{entry.get('level', 'info').upper()}] {entry.get('message', '')}"
+            )
+
+    if html_snippet:
+        lines.extend(
+            [
+                "",
+                f"--- Failing Page HTML Snapshot (first {min(len(html_snippet), 12000)} of {len(html_snippet)} chars) ---",
+                html_snippet[:12000],
+            ]
+        )
+
+    log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Keep only the 50 most recent diagnostic log files
+    try:
+        all_files = sorted(out_dir.glob("book_*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in all_files[50:]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    return log_path
+
+
+def _schedule_book_retry(
+    book_id: int,
+    next_attempt: int,
+    max_attempts: int,
+    delay_minutes: int,
+    db_path: Optional[Path] = None,
+) -> str:
+    run_at = (datetime.now(timezone.utc) + timedelta(minutes=delay_minutes)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+    async def _delayed() -> None:
+        try:
+            await asyncio.sleep(delay_minutes * 60)
+            await sync_book(
+                book_id,
+                db_path=db_path,
+                retry_attempt=next_attempt,
+                schedule_retries=True,
+            )
+        except asyncio.CancelledError:
+            return
+
+    task = asyncio.create_task(_delayed())
+    sync_progress.set_retry(
+        book_id=book_id,
+        attempt=next_attempt,
+        max_attempts=max_attempts,
+        delay_minutes=delay_minutes,
+        run_at_iso=run_at,
+        task=task,
+    )
+    return run_at
+
+
 async def sync_book(
     book_id: int,
     db_path: Optional[Path] = None,
+    retry_attempt: int = 0,
+    schedule_retries: bool = True,
+    error_logs_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
     Check a book for new chapters, preserve any upstream-removed chapters,
     download new non-ignored chapters, and rebuild the EPUB if anything changed.
+    Automatically schedules retries on failure (when enabled) and dumps a
+    downloadable diagnostic log file if unable to progress past a chapter.
     """
     lock = sync_progress.get_lock(book_id)
     if lock.locked():
         return {"status": "already_running", "book_id": book_id}
+
+    sync_progress.cancel_retry(book_id)
 
     async with lock:
         with db_session(db_path) as conn:
@@ -491,6 +677,10 @@ async def sync_book(
         headers = _build_headers(effective["user_agent"])
         apply_flaresolverr_setting(settings)
         delay_sec = max(0.2, int(effective.get("request_delay_ms", "1200")) / 1000.0)
+        retry_enabled = _bool_opt(settings, "retry_on_error", True)
+        retry_delay_minutes = max(1, int(settings.get("retry_delay_minutes", "5") or "5"))
+        retry_max_attempts = max(1, int(settings.get("retry_max_attempts", "3") or "3"))
+
         parse_options = {
             "remove_author_notes": _bool_opt(effective, "remove_author_notes", True),
             "remove_watermarks": _bool_opt(effective, "remove_watermarks", True),
@@ -508,12 +698,19 @@ async def sync_book(
         downloaded_now = 0
         failed_chapters = 0
         epub_built = False
+        last_failed_chapter: Optional[Dict[str, Any]] = None
+        last_http_status: Optional[int] = None
+        last_html_snippet = ""
+        last_chapter_error = ""
+        last_tb = ""
 
         try:
             sync_progress.set_progress(book_id, "checking", 0, 0, "Checking table of contents...")
 
             async with httpx.AsyncClient(headers=headers, timeout=30.0) as client:
                 status, html_text = await fetch_html(client, book["source_url"])
+                last_http_status = status
+                last_html_snippet = html_text or ""
                 parser.check_bot_protection(html_text, status)
                 if status >= 400:
                     raise RuntimeError(f"Failed to fetch book page (HTTP {status}).")
@@ -596,8 +793,11 @@ async def sync_book(
                         total_pending,
                         f"Downloading ({idx}/{total_pending}): {ch['title']}",
                     )
+                    last_failed_chapter = ch
                     try:
                         ch_status, ch_html = await fetch_html(client, ch["source_url"])
+                        last_http_status = ch_status
+                        last_html_snippet = ch_html or ""
                         parser.check_bot_protection(ch_html, ch_status)
                         if ch_status == 404:
                             with db_session(db_path) as conn:
@@ -608,13 +808,14 @@ async def sync_book(
                             continue
                         if ch_status >= 400:
                             failed_chapters += 1
+                            last_chapter_error = f"HTTP {ch_status} fetching chapter '{ch['title']}'"
                             add_log(
-                                f"HTTP {ch_status} fetching chapter '{ch['title']}'",
+                                last_chapter_error,
                                 level="warning",
                                 book_id=book_id,
                                 db_path=db_path,
                             )
-                            continue
+                            break
 
                         parsed_ch = parser.parse_chapter_page(
                             ch_html,
@@ -644,16 +845,20 @@ async def sync_book(
                                 ),
                             )
                         downloaded_now += 1
+                        last_failed_chapter = None
                     except BotProtectionError:
                         raise
                     except ParseError as exc:
                         failed_chapters += 1
+                        last_chapter_error = f"Parse error on '{ch['title']}': {exc}"
+                        last_tb = traceback.format_exc()
                         add_log(
-                            f"Parse error on '{ch['title']}': {exc}",
+                            last_chapter_error,
                             level="warning",
                             book_id=book_id,
                             db_path=db_path,
                         )
+                        break
 
                     if idx < total_pending:
                         jitter = random.uniform(0.8, 1.3)
@@ -667,9 +872,12 @@ async def sync_book(
                 built_path = rebuild_book_epub(book_id, db_path=db_path)
                 epub_built = built_path is not None
 
+            if failed_chapters > 0:
+                raise RuntimeError(last_chapter_error or "Chapter download failed.")
+
             with db_session(db_path) as conn:
                 conn.execute(
-                    "UPDATE books SET status = 'idle', last_error = '', last_checked_at = ? WHERE id = ?",
+                    "UPDATE books SET status = 'idle', last_error = '', error_log_path = '', last_checked_at = ? WHERE id = ?",
                     (utc_now_iso(), book_id),
                 )
 
@@ -699,24 +907,85 @@ async def sync_book(
                 "status": "ok",
                 "book_id": book_id,
                 "downloaded": downloaded_now,
-                "failed": failed_chapters,
+                "failed": 0,
                 "epub_built": epub_built,
             }
 
         except Exception as exc:
             err_msg = str(exc)
+            tb_text = last_tb or traceback.format_exc()
+
+            # If we made progress (downloaded_now > 0), reset attempt counter for the next failing chapter
+            next_attempt = 1 if downloaded_now > 0 else retry_attempt + 1
+            will_retry = (
+                retry_enabled
+                and schedule_retries
+                and next_attempt <= retry_max_attempts
+            )
+
+            error_log_path_str = ""
+            if will_retry:
+                run_at = _schedule_book_retry(
+                    book_id=book_id,
+                    next_attempt=next_attempt,
+                    max_attempts=retry_max_attempts,
+                    delay_minutes=retry_delay_minutes,
+                    db_path=db_path,
+                )
+                add_log(
+                    f"Sync failed for '{book['title']}': {err_msg} — retry {next_attempt}/{retry_max_attempts} scheduled in {retry_delay_minutes} min (at {run_at}).",
+                    level="warning",
+                    book_id=book_id,
+                    db_path=db_path,
+                )
+            else:
+                # Unable to progress past a chapter (or retries disabled/exhausted) -> dump diagnostic log!
+                dumped = write_diagnostic_error_log(
+                    book=book,
+                    parser=parser,
+                    effective_settings=effective,
+                    error_message=err_msg,
+                    retry_attempt=retry_attempt,
+                    max_attempts=retry_max_attempts if retry_enabled else 0,
+                    failed_chapter=last_failed_chapter,
+                    http_status=last_http_status,
+                    html_snippet=last_html_snippet,
+                    tb_text=tb_text,
+                    db_path=db_path,
+                    logs_dir=error_logs_dir,
+                )
+                error_log_path_str = str(dumped)
+                stuck_label = (
+                    f" (stuck on '{last_failed_chapter['title']}')"
+                    if last_failed_chapter
+                    else ""
+                )
+                add_log(
+                    f"Sync failed for '{book['title']}'{stuck_label}: {err_msg}. "
+                    f"Diagnostic log dumped ({dumped.name}) — download it from the book page or Activity Logs.",
+                    level="error",
+                    book_id=book_id,
+                    db_path=db_path,
+                )
+
             with db_session(db_path) as conn:
                 conn.execute(
-                    "UPDATE books SET status = 'error', last_error = ?, last_checked_at = ? WHERE id = ?",
-                    (err_msg, utc_now_iso(), book_id),
+                    """
+                    UPDATE books
+                    SET status = 'error', last_error = ?, error_log_path = ?, last_checked_at = ?
+                    WHERE id = ?
+                    """,
+                    (err_msg, error_log_path_str, utc_now_iso(), book_id),
                 )
-            add_log(
-                f"Sync failed for '{book['title']}': {err_msg}",
-                level="error",
-                book_id=book_id,
-                db_path=db_path,
-            )
-            return {"status": "error", "book_id": book_id, "error": err_msg}
+
+            return {
+                "status": "error",
+                "book_id": book_id,
+                "downloaded": downloaded_now,
+                "error": err_msg,
+                "retry_scheduled": will_retry,
+                "error_log_path": error_log_path_str,
+            }
         finally:
             sync_progress.clear(book_id)
 

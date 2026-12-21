@@ -586,6 +586,107 @@ def test_custom_json_parser_import_and_usage(tmp_path: Path, monkeypatch):
         assert client.get("/api/custom-parsers").json() == []
 
 
+def test_sync_retry_and_stuck_chapter_diagnostic_log(tmp_path: Path, monkeypatch):
+    import asyncio
+    import app.config as cfg
+    import app.database as db
+    import app.main as main_mod
+    import app.sync_engine as sync_engine
+
+    db_file = tmp_path / "retry_test.db"
+    out_dir = tmp_path / "out"
+    logs_dir = tmp_path / "error_logs"
+    out_dir.mkdir()
+    logs_dir.mkdir()
+
+    monkeypatch.setattr(cfg, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(cfg, "DB_PATH", db_file)
+    monkeypatch.setattr(cfg, "ERROR_LOGS_DIR", logs_dir)
+    monkeypatch.setattr(db, "DB_PATH", db_file)
+    monkeypatch.setattr(main_mod, "ERROR_LOGS_DIR", logs_dir)
+
+    init_db(db_file)
+    update_settings(
+        {
+            "output_dir": str(out_dir),
+            "retry_on_error": "true",
+            "retry_delay_minutes": "5",
+            "retry_max_attempts": "2",
+            "flaresolverr_url": "",
+        },
+        db_file,
+    )
+
+    with db_session(db_file) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, created_at)
+            VALUES (?, 'RoyalRoad', 'Super Supportive', 'Sleyca', '2026-01-01T00:00:00Z')
+            """,
+            (SAMPLE_BOOK_URL,),
+        )
+        book_id = cur.lastrowid
+
+    # Fake fetch_html: TOC succeeds, but chapter 1 returns broken HTML missing div.chapter-inner
+    async def fake_fetch_html(_client, url: str):
+        if "/chapter/" not in url:
+            return 200, SAMPLE_FICTION_HTML
+        return 200, "<html><body><div class='broken-layout'>Unexpected site change!</div></body></html>"
+
+    monkeypatch.setattr(sync_engine, "fetch_html", fake_fetch_html)
+
+    # 1. First failure -> schedules retry 1/2 instead of dumping final log
+    async def _run_first():
+        res = await sync_engine.sync_book(book_id, db_path=db_file, retry_attempt=0, error_logs_dir=logs_dir)
+        retry_info = sync_engine.sync_progress.get_retry(book_id)
+        sync_engine.sync_progress.cancel_retry(book_id)
+        return res, retry_info
+
+    res1, retry_info = asyncio.run(_run_first())
+    assert res1["status"] == "error"
+    assert res1["retry_scheduled"] is True
+    assert retry_info is not None
+    assert retry_info["attempt"] == 1
+    assert retry_info["max_attempts"] == 2
+    assert res1["error_log_path"] == ""
+
+    # 2. Final attempt exhausted (retry_attempt=2 == max_attempts) with zero progress -> dumps diagnostic log!
+    res2 = asyncio.run(
+        sync_engine.sync_book(book_id, db_path=db_file, retry_attempt=2, error_logs_dir=logs_dir)
+    )
+    assert res2["status"] == "error"
+    assert res2["retry_scheduled"] is False
+    assert res2["error_log_path"] != ""
+
+    dumped_path = Path(res2["error_log_path"])
+    assert dumped_path.is_file()
+    log_text = dumped_path.read_text(encoding="utf-8")
+    assert "NovelOrbit Diagnostic Troubleshooting Log" in log_text
+    assert "Chapter 1: The Wish" in log_text
+    assert "Unexpected site change!" in log_text
+
+    # 3. Verify downloadable via REST API
+    with TestClient(main_mod.app) as client:
+        r_book = client.get(f"/api/books/{book_id}")
+        assert r_book.status_code == 200
+        assert r_book.json()["has_error_log"] is True
+
+        r_dl = client.get(f"/api/books/{book_id}/error-log")
+        assert r_dl.status_code == 200
+        assert "Chapter 1: The Wish" in r_dl.text
+
+        r_list = client.get("/api/error-logs")
+        assert r_list.status_code == 200
+        assert any(f["filename"] == dumped_path.name for f in r_list.json())
+
+        r_by_name = client.get(f"/api/error-logs/{dumped_path.name}")
+        assert r_by_name.status_code == 200
+        assert "Unexpected site change!" in r_by_name.text
+
+        # Path traversal guard
+        assert client.get("/api/error-logs/..%2Fsecret.log").status_code in (400, 404)
+
+
 
 
 def test_fetch_html_uses_flaresolverr_when_configured(monkeypatch):

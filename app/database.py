@@ -61,6 +61,7 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 last_checked_at TEXT,
                 last_updated_at TEXT,
                 epub_path TEXT NOT NULL DEFAULT '',
+                error_log_path TEXT NOT NULL DEFAULT '',
                 settings_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL
             );
@@ -118,6 +119,10 @@ def init_db(db_path: Optional[Path] = None) -> None:
         if "settings_json" not in cols:
             conn.execute(
                 "ALTER TABLE books ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'"
+            )
+        if "error_log_path" not in cols:
+            conn.execute(
+                "ALTER TABLE books ADD COLUMN error_log_path TEXT NOT NULL DEFAULT ''"
             )
 
         for key, value in DEFAULT_SETTINGS.items():

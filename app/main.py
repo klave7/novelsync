@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.cleaner import clean_chapter_html
-from app.config import BOOK_OVERRIDE_KEYS, STATIC_DIR
+from app.config import BOOK_OVERRIDE_KEYS, ERROR_LOGS_DIR, STATIC_DIR
 from app.database import (
     add_log,
     db_session,
@@ -80,7 +80,9 @@ def _enrich_book(conn, row) -> Dict[str, Any]:
     book["total_words"] = stats["total_words"] or 0
     book["has_cover"] = bool(book.get("cover_path") and Path(book["cover_path"]).is_file())
     book["has_epub"] = bool(book.get("epub_path") and Path(book["epub_path"]).is_file())
+    book["has_error_log"] = bool(book.get("error_log_path") and Path(book["error_log_path"]).is_file())
     book["progress"] = sync_progress.get(book["id"])
+    book["pending_retry"] = sync_progress.get_retry(book["id"])
     book["book_settings"] = parse_book_overrides(book.get("settings_json"))
     book["effective_settings"] = get_effective_book_settings(book)
     return book
@@ -249,6 +251,59 @@ def download_book_epub(book_id: int):
             media_type="application/epub+zip",
             filename=epub_file.name,
         )
+
+
+@app.get("/api/books/{book_id}/error-log")
+def download_book_error_log(book_id: int):
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT error_log_path, title FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if not row or not row["error_log_path"] or not Path(row["error_log_path"]).is_file():
+            raise HTTPException(status_code=404, detail="No diagnostic error log available for this book")
+        log_file = Path(row["error_log_path"])
+        return FileResponse(
+            str(log_file),
+            media_type="text/plain; charset=utf-8",
+            filename=log_file.name,
+        )
+
+
+@app.get("/api/error-logs")
+def list_error_logs() -> List[Dict[str, Any]]:
+    if not ERROR_LOGS_DIR.is_dir():
+        return []
+    files = sorted(
+        ERROR_LOGS_DIR.glob("book_*.log"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    items: List[Dict[str, Any]] = []
+    for p in files[:50]:
+        st = p.stat()
+        items.append(
+            {
+                "filename": p.name,
+                "size_bytes": st.st_size,
+                "modified_ts": st.st_mtime,
+            }
+        )
+    return items
+
+
+@app.get("/api/error-logs/{filename}")
+def download_error_log_by_name(filename: str):
+    # Prevent path traversal — only allow plain filenames inside ERROR_LOGS_DIR
+    if "/" in filename or "\\" in filename or ".." in filename or not filename.endswith(".log"):
+        raise HTTPException(status_code=400, detail="Invalid log filename")
+    target = (ERROR_LOGS_DIR / filename).resolve()
+    if target.parent != ERROR_LOGS_DIR.resolve() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Error log file not found")
+    return FileResponse(
+        str(target),
+        media_type="text/plain; charset=utf-8",
+        filename=target.name,
+    )
 
 
 # --- Chapters API ---
@@ -459,6 +514,7 @@ def test_cleaner_endpoint(req: TestCleanerRequest) -> Dict[str, Any]:
 def system_status() -> Dict[str, Any]:
     return {
         "active_jobs": sync_progress.all_active(),
+        "pending_retries": sync_progress.all_retries(),
         "next_sync_at": sync_scheduler.next_run_time(),
     }
 
