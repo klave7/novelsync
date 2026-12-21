@@ -1,7 +1,7 @@
 services:
-  booksync:
+  novelsync:
     build: .
-    container_name: booksync
+    container_name: novelsync
     restart: unless-stopped
     ports:
       - "8765:8080"

@@ -1,10 +1,10 @@
-# AGENTS.md — BookSync
+# AGENTS.md — NovelSync
 
 ## Overview
-**BookSync** is a self-hosted Docker web app (Python 3.12 + FastAPI + SQLite + APScheduler + Vanilla JS/CSS) that monitors web novels (starting with RoyalRoad), converts them to clean EPUBs for **BookOrbit**, checks daily for new chapters, preserves stubbed/removed chapters, and lets users ignore/restore non-story chapters.
+**NovelSync** is a self-hosted Docker web app (Python 3.12 + FastAPI + SQLite + APScheduler + Vanilla JS/CSS) that monitors web novels (starting with RoyalRoad), converts them to clean EPUBs for **BookOrbit**, checks daily for new chapters, preserves stubbed/removed chapters, and lets users ignore/restore non-story chapters.
 
-- **GitHub Repo:** `https://github.com/klave7/booksync` (`main` branch)
-- **Container Image:** `ghcr.io/klave7/booksync:latest` (multi-arch `linux/amd64` + `linux/arm64`, built automatically on push to `main` via `.github/workflows/docker-publish.yml`)
+- **GitHub Repo:** `https://github.com/klave7/novelsync` (`main` branch)
+- **Container Image:** `ghcr.io/klave7/novelsync:latest` (multi-arch `linux/amd64` + `linux/arm64`, built automatically on push to `main` via `.github/workflows/docker-publish.yml`)
 - **Deployment Target:** ZimaOS (`http://10.16.0.10:8765`, container port `8080` → host port `8765`), behind Nginx Proxy Manager (no built-in auth needed).
 
 ## Architecture & Key Files

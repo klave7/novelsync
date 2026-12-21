@@ -1,4 +1,4 @@
-# BookSync — Web Novel to EPUB Sync for BookOrbit
+# NovelSync — Web Novel to EPUB Sync for BookOrbit
 
 A lightweight, self-hosted Docker web app that monitors your **RoyalRoad** subscriptions, converts them to clean `.epub` files for **BookOrbit**, checks daily for new chapters, and **protects your archive when authors stub chapters for Amazon Kindle Unlimited**.
 
@@ -11,7 +11,7 @@ A lightweight, self-hosted Docker web app that monitors your **RoyalRoad** subsc
   - Removes RoyalRoad's hidden anti-piracy **CSS watermarks** (`display: none` rules in `<style>`)
 - **Stub / Amazon KU Protection**:
   - Downloaded chapters are archived permanently in SQLite.
-  - When an author removes earlier chapters from RoyalRoad, BookSync marks them as **Archived (Stub-Protected)**, keeps them in your `.epub`, and only appends newly published chapters.
+  - When an author removes earlier chapters from RoyalRoad, NovelSync marks them as **Archived (Stub-Protected)**, keeps them in your `.epub`, and only appends newly published chapters.
 - **Library & Chapter Manager**:
   - Ignore or restore individual chapters (e.g., announcements, hiatus notices, Patreon updates) — ignored chapters are excluded from the `.epub` and never re-downloaded.
   - One-click **Select Non-Story** helper + bulk ignore/restore + in-browser chapter preview.
@@ -38,7 +38,7 @@ A lightweight, self-hosted Docker web app that monitors your **RoyalRoad** subsc
    ```bash
    docker compose up -d --build
    ```
-3. Open `http://<your-server>:8765` (or point **Nginx Proxy Manager** at `booksync:8080` with your access list / password).
+3. Open `http://<your-server>:8765` (or point **Nginx Proxy Manager** at `novelsync:8080` with your access list / password).
 
 ## Adding Additional Novel Sites
 

@@ -203,7 +203,7 @@ def _write_single_epub(
         vol_suffix = f"-vol{volume_num}"
     else:
         vol_suffix = ""
-    ebook.set_identifier(f"booksync-{book['id']}{vol_suffix}-{book['source_url']}")
+    ebook.set_identifier(f"novelsync-{book['id']}{vol_suffix}-{book['source_url']}")
     ebook.set_title(display_title)
     ebook.set_language(language)
     ebook.add_author(book["author"] or "Unknown")
@@ -629,7 +629,7 @@ def scan_library_cleanup(
                     "size_bytes": size_bytes,
                     "recommended": False,
                     "reason": (
-                        "Not linked to any book currently in BookSync (may be from a deleted "
+                        "Not linked to any book currently in NovelSync (may be from a deleted "
                         "book or a file you placed here manually)."
                     ),
                 }

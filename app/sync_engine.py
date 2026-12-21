@@ -746,7 +746,7 @@ def write_diagnostic_error_log(
     }
 
     lines = [
-        "=== BookSync Diagnostic Troubleshooting Log ===",
+        "=== NovelSync Diagnostic Troubleshooting Log ===",
         f"Generated At (UTC): {utc_now_iso()}",
         f"Book ID:            {book['id']}",
         f"Book Title:         {book.get('title', '')}",

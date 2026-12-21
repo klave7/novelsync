@@ -294,7 +294,7 @@ def test_fastapi_endpoints_smoke(tmp_path: Path, monkeypatch):
     with TestClient(main_mod.app) as client:
         r = client.get("/")
         assert r.status_code == 200
-        assert "BookSync" in r.text
+        assert "NovelSync" in r.text
 
         r = client.get("/api/books")
         assert r.status_code == 200
@@ -664,7 +664,7 @@ def test_sync_retry_and_stuck_chapter_diagnostic_log(tmp_path: Path, monkeypatch
     dumped_path = Path(res2["error_log_path"])
     assert dumped_path.is_file()
     log_text = dumped_path.read_text(encoding="utf-8")
-    assert "BookSync Diagnostic Troubleshooting Log" in log_text
+    assert "NovelSync Diagnostic Troubleshooting Log" in log_text
     assert "Chapter 1: The Wish" in log_text
     assert "Unexpected site change!" in log_text
 
@@ -826,7 +826,7 @@ def test_per_book_sync_time_cover_upload_and_backup_roundtrip(tmp_path, monkeypa
         r_exp = client.get("/api/backup/export")
         assert r_exp.status_code == 200
         bundle = r_exp.json()
-        assert bundle["format"] == "booksync-backup-v1"
+        assert bundle["format"] == "novelsync-backup-v1"
         assert len(bundle["books"]) == 1
         assert bundle["books"][0]["sync_time"] == "14:30"
 
@@ -924,7 +924,7 @@ def test_webhook_notifier_dispatch(monkeypatch):
     assert ok is True
     assert "discord" in detail
     assert len(sent) == 1
-    assert "BookSync Test Notification" in sent[0][1]
+    assert "NovelSync Test Notification" in sent[0][1]
 
 
 def test_global_sync_queue_runs_books_strictly_sequentially(tmp_path, monkeypatch):

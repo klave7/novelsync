@@ -97,7 +97,7 @@ async def lifespan(_app: FastAPI):
     await flaresolverr.shutdown()
 
 
-app = FastAPI(title="BookSync", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="NovelSync", version="1.0.0", lifespan=lifespan)
 
 
 def _enrich_book(conn, row) -> Dict[str, Any]:
@@ -778,7 +778,7 @@ def export_backup():
             )
 
     bundle = {
-        "format": "booksync-backup-v1",
+        "format": "novelsync-backup-v1",
         "exported_at": utc_now_iso(),
         "settings": settings,
         "custom_parsers": [
@@ -791,7 +791,7 @@ def export_backup():
     return JSONResponse(
         content=bundle,
         headers={
-            "Content-Disposition": f'attachment; filename="booksync-backup-{ts}.json"'
+            "Content-Disposition": f'attachment; filename="novelsync-backup-{ts}.json"'
         },
     )
 
@@ -907,7 +907,7 @@ def download_sqlite_backup():
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     tmp = tempfile.NamedTemporaryFile(
-        prefix="booksync_bak_", suffix=".db", dir=str(DATA_DIR), delete=False
+        prefix="novelsync_bak_", suffix=".db", dir=str(DATA_DIR), delete=False
     )
     tmp_path = Path(tmp.name)
     tmp.close()
@@ -926,7 +926,7 @@ def download_sqlite_backup():
     return FileResponse(
         str(tmp_path),
         media_type="application/x-sqlite3",
-        filename=f"booksync-{ts}.db",
+        filename=f"novelsync-{ts}.db",
         background=BackgroundTask(_cleanup, tmp_path),
     )
 

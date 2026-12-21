@@ -693,7 +693,7 @@ function renderBookDetail() {
 
   document.getElementById("detailDeleteBtn").onclick = () => {
     document.getElementById("deleteBookMessage").textContent =
-      `Remove "${b.title}" and all its stored chapter data from BookSync?`;
+      `Remove "${b.title}" and all its stored chapter data from NovelSync?`;
     document.getElementById("deleteEpubCheckbox").checked = false;
     openModal("deleteBookModal");
   };
@@ -1021,7 +1021,7 @@ function renderChapterPreviewBody() {
   }
 }
 
-const AI_PARSER_PROMPT = `Build a BookSync Custom Site Parser JSON for the novel website below so I can import it directly into BookSync's Settings UI.
+const AI_PARSER_PROMPT = `Build a NovelSync Custom Site Parser JSON for the novel website below so I can import it directly into NovelSync's Settings UI.
 
 Target website URL (or pasted HTML):
 [PASTE NOVEL BOOK PAGE URL AND/OR CHAPTER PAGE URL HERE]
@@ -1052,7 +1052,7 @@ Rules:
 - Required fields: "name", "domains" (lowercase hostnames without https:// or www.), "chapter_link_selector", and "content_selector".
 - Use standard CSS selectors supported by BeautifulSoup / soupsieve (no jQuery-only selectors like :contains()).
 - Set "reverse_chapters": true if the site lists newest chapters first.
-- Put any site-injected watermark strings/domains into "watermark_terms" (BookSync automatically detects obfuscated spellings, homoglyphs, and zero-width characters).
+- Put any site-injected watermark strings/domains into "watermark_terms" (NovelSync automatically detects obfuscated spellings, homoglyphs, and zero-width characters).
 - If the site is in https://github.com/dteviot/WebToEpub/tree/ExperimentalTabMode/plugin/js/parsers, you can reference its parser selectors.`;
 
 // --- Settings ---
