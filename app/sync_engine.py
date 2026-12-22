@@ -629,6 +629,17 @@ async def add_book_from_url(
     auto_sync: bool = True,
     db_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
+    """Add a book. All page/TOC fetches share one FlareSolverr browser session (destroyed afterwards)."""
+    apply_flaresolverr_setting(get_all_settings(db_path))
+    async with flaresolverr.run_scope("add-book"):
+        return await _add_book_from_url_impl(url, auto_sync=auto_sync, db_path=db_path)
+
+
+async def _add_book_from_url_impl(
+    url: str,
+    auto_sync: bool = True,
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
     """Fetch book metadata from URL, insert into DB (or return error if duplicate/unsupported)."""
     parser = registry.get_parser_for_url(url)
     if parser is None:
