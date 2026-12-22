@@ -588,6 +588,9 @@ function renderBookDetail() {
         <button class="btn btn-secondary btn-sm" id="detailRebuildBtn">
           ⚙ Rebuild EPUB
         </button>
+        <button class="btn btn-secondary btn-sm" id="detailImportEpubBtn" title="Upload an old .epub to restore stubbed/missing chapters">
+          📥 Import EPUB
+        </button>
         ${b.has_epub ? `<a class="btn btn-secondary btn-sm" href="/api/books/${b.id}/epub">↓ Download EPUB</a>` : ""}
         ${b.has_error_log ? `<a class="btn btn-danger btn-sm" href="/api/books/${b.id}/error-log">↓ Download Error Log</a>` : ""}
         <label class="form-check" style="margin:0 8px;">
@@ -688,6 +691,10 @@ function renderBookDetail() {
     } catch (err) {
       showToast(err.message, "error");
     }
+  };
+
+  document.getElementById("detailImportEpubBtn").onclick = () => {
+    openImportEpubModal(b);
   };
 
   document.getElementById("detailAutoSyncToggle").onchange = async (e) => {
@@ -2106,6 +2113,201 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast("Settings saved!", "success");
     } catch (err) {
       showToast(err.message, "error");
+    }
+  };
+
+  // --- Import EPUB Modal ---
+  let importEpubState = {
+    bookId: null,
+    token: "",
+    filename: "",
+    chapters: [],
+    selected: new Set(),
+  };
+
+  function openImportEpubModal(book) {
+    importEpubState = {
+      bookId: book.id,
+      token: "",
+      filename: "",
+      chapters: [],
+      selected: new Set(),
+    };
+    document.getElementById("importEpubModalTitle").textContent = `Import Old EPUB — ${book.title}`;
+    document.getElementById("importEpubFileInput").value = "";
+    document.getElementById("importEpubStatus").classList.add("hidden");
+    document.getElementById("importEpubPreviewSection").classList.add("hidden");
+    document.getElementById("importEpubChapterList").innerHTML = "";
+    document.getElementById("importEpubOverwrite").checked = false;
+    document.getElementById("importEpubRebuild").checked = true;
+    document.getElementById("confirmImportEpubBtn").disabled = true;
+    document.getElementById("confirmImportEpubBtn").textContent = "Import Selected";
+    openModal("importEpubModal");
+  }
+  window.openImportEpubModal = openImportEpubModal;
+
+  function renderImportEpubList() {
+    const listEl = document.getElementById("importEpubChapterList");
+    const infoEl = document.getElementById("importEpubSelectionInfo");
+    const confirmBtn = document.getElementById("confirmImportEpubBtn");
+    const overwrite = document.getElementById("importEpubOverwrite").checked;
+
+    const count = importEpubState.selected.size;
+    infoEl.textContent = `${count} of ${importEpubState.chapters.length} chapters selected`;
+    confirmBtn.disabled = count === 0 || !importEpubState.token;
+    confirmBtn.textContent = count > 0 ? `Import Selected (${count})` : "Import Selected";
+
+    listEl.innerHTML = importEpubState.chapters
+      .map((ch) => {
+        const checked = importEpubState.selected.has(ch.index) ? "checked" : "";
+        let badgeHtml = `<span class="badge badge-ok">New (Stub-Protected)</span>`;
+        if (ch.action === "fill") {
+          badgeHtml = `<span class="badge badge-site">Fill Undownloaded</span>`;
+        } else if (ch.action === "skip") {
+          badgeHtml = overwrite
+            ? `<span class="badge badge-amber">Overwrite Existing</span>`
+            : `<span class="badge badge-muted">Already Downloaded</span>`;
+        }
+        const matchSub = ch.matched_chapter_title
+          ? `<div class="help-text" style="margin:2px 0 0;">Matches #${ch.matched_chapter_order}: ${escapeHtml(ch.matched_chapter_title)} (${escapeHtml(ch.match_reason)})</div>`
+          : `<div class="help-text" style="margin:2px 0 0;">${escapeHtml(ch.match_reason)}</div>`;
+        return `
+          <label style="display:flex; align-items:flex-start; gap:10px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; background:var(--bg-elevated); cursor:pointer;">
+            <input type="checkbox" data-import-idx="${ch.index}" ${checked} style="margin-top:3px;" />
+            <div style="flex:1; min-width:0;">
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span style="font-weight:500;">${escapeHtml(ch.title)}</span>
+                ${badgeHtml}
+                <span class="help-text" style="margin-left:auto;">${formatNumber(ch.word_count)} words</span>
+              </div>
+              ${matchSub}
+            </div>
+          </label>
+        `;
+      })
+      .join("");
+  }
+
+  async function analyzeSelectedEpub() {
+    const fileInput = document.getElementById("importEpubFileInput");
+    const statusEl = document.getElementById("importEpubStatus");
+    const previewSec = document.getElementById("importEpubPreviewSection");
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) {
+      showToast("Please choose an .epub file first.", "warning");
+      return;
+    }
+    if (!importEpubState.bookId) return;
+
+    statusEl.textContent = `Analyzing "${file.name}" and matching chapters...`;
+    statusEl.classList.remove("hidden");
+    previewSec.classList.add("hidden");
+    document.getElementById("confirmImportEpubBtn").disabled = true;
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const resp = await fetch(`/api/books/${importEpubState.bookId}/import-epub/preview`, {
+        method: "POST",
+        body: formData,
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.detail || `Upload failed (${resp.status})`);
+      }
+
+      importEpubState.token = data.import_token;
+      importEpubState.filename = data.filename || file.name;
+      importEpubState.chapters = data.chapters || [];
+      importEpubState.selected = new Set(
+        importEpubState.chapters.filter((c) => c.selected).map((c) => c.index)
+      );
+
+      document.getElementById("importEpubPlacement").value = data.suggested_placement || "smart";
+      document.getElementById("importEpubVolumeLabel").value = data.detected_volume_label || "";
+
+      const s = data.summary || {};
+      document.getElementById("importEpubSummaryBadges").innerHTML = `
+        <span class="badge badge-muted">${formatNumber(s.total || 0)} chapters in EPUB</span>
+        <span class="badge badge-ok">${formatNumber(s.new_count || 0)} new (stub-protected)</span>
+        ${s.fill_count ? `<span class="badge badge-site">${formatNumber(s.fill_count)} fill undownloaded</span>` : ""}
+        <span class="badge badge-amber">${formatNumber(s.duplicate_count || 0)} already downloaded</span>
+      `;
+
+      statusEl.classList.add("hidden");
+      previewSec.classList.remove("hidden");
+      renderImportEpubList();
+    } catch (err) {
+      statusEl.textContent = `Error: ${err.message}`;
+      showToast(err.message, "error");
+    }
+  }
+
+  document.getElementById("analyzeEpubBtn").onclick = analyzeSelectedEpub;
+  document.getElementById("importEpubFileInput").onchange = () => {
+    const f = document.getElementById("importEpubFileInput").files[0];
+    if (f) analyzeSelectedEpub();
+  };
+
+  document.getElementById("importEpubChapterList").onchange = (e) => {
+    const cb = e.target.closest("input[data-import-idx]");
+    if (!cb) return;
+    const idx = Number(cb.dataset.importIdx);
+    if (cb.checked) importEpubState.selected.add(idx);
+    else importEpubState.selected.delete(idx);
+    renderImportEpubList();
+  };
+
+  document.getElementById("importEpubOverwrite").onchange = () => {
+    renderImportEpubList();
+  };
+
+  document.getElementById("importEpubSelectRecommendedBtn").onclick = () => {
+    importEpubState.selected = new Set(
+      importEpubState.chapters.filter((c) => c.action !== "skip").map((c) => c.index)
+    );
+    renderImportEpubList();
+  };
+
+  document.getElementById("importEpubSelectAllBtn").onclick = () => {
+    importEpubState.selected = new Set(importEpubState.chapters.map((c) => c.index));
+    renderImportEpubList();
+  };
+
+  document.getElementById("importEpubClearBtn").onclick = () => {
+    importEpubState.selected.clear();
+    renderImportEpubList();
+  };
+
+  document.getElementById("confirmImportEpubBtn").onclick = async () => {
+    if (!importEpubState.bookId || !importEpubState.token) return;
+    const btn = document.getElementById("confirmImportEpubBtn");
+    btn.disabled = true;
+    btn.textContent = "Importing...";
+    try {
+      const res = await api(`/api/books/${importEpubState.bookId}/import-epub/commit`, {
+        method: "POST",
+        body: JSON.stringify({
+          import_token: importEpubState.token,
+          selected_indices: Array.from(importEpubState.selected),
+          placement: document.getElementById("importEpubPlacement").value,
+          volume_label: document.getElementById("importEpubVolumeLabel").value.trim(),
+          overwrite_existing: document.getElementById("importEpubOverwrite").checked,
+          rebuild_epub: document.getElementById("importEpubRebuild").checked,
+          filename: importEpubState.filename,
+        }),
+      });
+      closeModal("importEpubModal");
+      showToast(
+        `Imported ${res.inserted} new stub-protected, ${res.filled} filled${res.overwritten ? `, ${res.overwritten} overwritten` : ""} chapter(s)!`,
+        "success"
+      );
+      await refreshBookDetail({ populateSettings: true });
+    } catch (err) {
+      showToast(err.message, "error");
+      btn.disabled = false;
+      btn.textContent = `Import Selected (${importEpubState.selected.size})`;
     }
   };
 

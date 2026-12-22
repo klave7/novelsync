@@ -47,6 +47,12 @@ from app.database import (
     upsert_custom_parser,
     utc_now_iso,
 )
+from app.epub_importer import (
+    commit_epub_import,
+    get_staged_epub_path,
+    preview_epub_import,
+    stage_uploaded_epub,
+)
 from app.models import (
     AddBookRequest,
     BackupImportRequest,
@@ -54,6 +60,7 @@ from app.models import (
     ChapterIgnoreRequest,
     CleanLibraryRequest,
     CustomParserImportRequest,
+    ImportEpubCommitRequest,
     RefetchChaptersRequest,
     TestCleanerRequest,
     UpdateBookRequest,
@@ -500,6 +507,70 @@ def download_book_epub(book_id: int):
             media_type="application/epub+zip",
             filename=epub_file.name,
         )
+
+
+@app.post("/api/books/{book_id}/import-epub/preview")
+async def preview_import_epub(book_id: int, file: UploadFile = File(...)) -> Dict[str, Any]:
+    with db_session() as conn:
+        row = conn.execute("SELECT id FROM books WHERE id = ?", (book_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Book not found")
+
+    filename = file.filename or "upload.epub"
+    if not filename.lower().endswith(".epub"):
+        raise HTTPException(status_code=400, detail="Please upload a valid .epub file.")
+
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded EPUB file is empty.")
+    if len(raw) > 100 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="EPUB file too large (max 100 MB).")
+
+    token, staged_path = stage_uploaded_epub(raw, filename=filename)
+    try:
+        result = preview_epub_import(book_id, staged_path, filename=filename)
+    except Exception as exc:
+        staged_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=f"Could not read EPUB: {exc}")
+
+    result["import_token"] = token
+    return result
+
+
+@app.post("/api/books/{book_id}/import-epub/commit")
+def commit_import_epub(book_id: int, req: ImportEpubCommitRequest) -> Dict[str, Any]:
+    staged_path = get_staged_epub_path(req.import_token)
+    if staged_path is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Import session expired or not found. Please re-upload the EPUB.",
+        )
+
+    try:
+        result = commit_epub_import(
+            book_id=book_id,
+            epub_path=staged_path,
+            selected_indices=req.selected_indices,
+            placement=req.placement,
+            volume_label=req.volume_label,
+            overwrite_existing=req.overwrite_existing,
+            filename=req.filename,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to import EPUB: {exc}")
+    finally:
+        staged_path.unlink(missing_ok=True)
+
+    rebuilt_path = ""
+    if req.rebuild_epub and (result["inserted"] > 0 or result["filled"] > 0 or result["overwritten"] > 0):
+        path = rebuild_book_epub(book_id, force_rewrite=True)
+        if path:
+            rebuilt_path = str(path)
+
+    result["epub_path"] = rebuilt_path
+    return result
 
 
 @app.get("/api/books/{book_id}/error-log")

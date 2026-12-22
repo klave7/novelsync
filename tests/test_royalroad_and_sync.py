@@ -1810,6 +1810,145 @@ def test_scribblehub_extracts_chapter_published_dates():
     assert _parse_sh_date("Yesterday", now=ref_now) == "2026-12-21T12:00:00Z"
 
 
+def test_import_old_epub_preview_and_commit_restores_stubbed_chapters(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import app.config as cfg
+    import app.database as db
+    import app.epub_importer as importer
+    import app.main as main_mod
+    from app.epub_builder import build_epub
+
+    db_file = tmp_path / "import_epub.db"
+    out_dir = tmp_path / "out"
+    stage_dir = tmp_path / "tmp_imports"
+    monkeypatch.setattr(cfg, "DB_PATH", db_file)
+    monkeypatch.setattr(cfg, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(db, "DB_PATH", db_file)
+    monkeypatch.setattr(importer, "STAGED_IMPORTS_DIR", stage_dir)
+
+    init_db(db_file)
+    update_settings({"output_dir": str(out_dir)}, db_path=db_file)
+
+    # Create a book that currently has:
+    # - Chapter 1 (already downloaded)
+    # - Chapter 5 (undownloaded)
+    # - Chapter 6 (already downloaded)
+    # Chapters 2, 3, 4 were stubbed and are missing from NovelSync.
+    with db_session(db_file) as conn:
+        book_id = conn.execute(
+            """
+            INSERT INTO books (source_url, site_name, title, author, created_at)
+            VALUES ('https://www.royalroad.com/fiction/555/epic', 'RoyalRoad', 'Epic Tale', 'Author', '2026-01-01T00:00:00Z')
+            """
+        ).lastrowid
+        conn.execute(
+            """
+            INSERT INTO chapters (book_id, source_url, title, chapter_order, content_html, word_count, downloaded, ignored, removed_upstream, created_at)
+            VALUES (?, 'https://www.royalroad.com/ch/1', 'Chapter 1: Awakening', 1, '<p>Original Ch 1 content</p>', 4, 1, 0, 0, '2026-01-01T00:00:00Z')
+            """,
+            (book_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO chapters (book_id, source_url, title, chapter_order, content_html, word_count, downloaded, ignored, removed_upstream, created_at)
+            VALUES (?, 'https://www.royalroad.com/ch/5', 'Chapter 5: The Return', 2, '', 0, 0, 0, 0, '2026-01-01T00:00:00Z')
+            """,
+            (book_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO chapters (book_id, source_url, title, chapter_order, content_html, word_count, downloaded, ignored, removed_upstream, created_at)
+            VALUES (?, 'https://www.royalroad.com/ch/6', 'Chapter 6: Aftermath', 3, '<p>Live Ch 6 content</p>', 4, 1, 0, 0, '2026-01-01T00:00:00Z')
+            """,
+            (book_id,),
+        )
+
+    # Build an old EPUB containing Chapters 1-5 (e.g. "Epic Tale - Book 1.epub")
+    old_epub_path = build_epub(
+        {
+            "id": 999,
+            "title": "Epic Tale - Book 1",
+            "author": "Author",
+            "source_url": "https://www.royalroad.com/fiction/555/epic",
+        },
+        [
+            {"title": "Chapter 1: Awakening", "content_html": "<p>Old EPUB Ch 1 text</p>"},
+            {"title": "Chapter 2: The Road", "content_html": "<p>Stubbed Ch 2 text restored from old EPUB.</p>"},
+            {"title": "Chapter 3: The Forest", "content_html": "<p>Stubbed Ch 3 text restored from old EPUB.</p>"},
+            {"title": "Chapter 4: The Castle", "content_html": "<p>Stubbed Ch 4 text restored from old EPUB.</p>"},
+            {"title": "Chapter 5: The Return", "content_html": "<p>Ch 5 text filled from old EPUB.</p>"},
+        ],
+        output_dir=str(tmp_path / "old_epubs"),
+        layout="flat",
+    )
+
+    with TestClient(main_mod.app) as client:
+        # 1. Preview upload
+        with open(old_epub_path, "rb") as f:
+            r_prev = client.post(
+                f"/api/books/{book_id}/import-epub/preview",
+                files={"file": ("Epic Tale - Book 1.epub", f, "application/epub+zip")},
+            )
+        assert r_prev.status_code == 200
+        prev = r_prev.json()
+        assert prev["detected_volume_label"] == "Book 1"
+        assert prev["suggested_placement"] == "smart"
+        assert prev["summary"] == {"total": 5, "new_count": 3, "fill_count": 1, "duplicate_count": 1}
+        actions = [c["action"] for c in prev["chapters"]]
+        assert actions == ["skip", "insert", "insert", "insert", "fill"]
+
+        # 2. Commit selected (Ch 2, 3, 4 new + Ch 5 fill; Ch 1 skipped)
+        selected = [c["index"] for c in prev["chapters"] if c["selected"]]
+        r_commit = client.post(
+            f"/api/books/{book_id}/import-epub/commit",
+            json={
+                "import_token": prev["import_token"],
+                "selected_indices": selected,
+                "placement": "smart",
+                "volume_label": "Book 1",
+                "overwrite_existing": False,
+                "rebuild_epub": True,
+                "filename": "Epic Tale - Book 1.epub",
+            },
+        )
+        assert r_commit.status_code == 200
+        res = r_commit.json()
+        assert res["inserted"] == 3
+        assert res["filled"] == 1
+        assert res["overwritten"] == 0
+        assert res["skipped"] == 1
+        assert res["epub_path"] and Path(res["epub_path"]).is_file()
+
+    # Verify DB reading order, stub-protection, and non-overwrite of Ch 1
+    with db_session(db_file) as conn:
+        rows = conn.execute(
+            "SELECT title, chapter_order, downloaded, removed_upstream, volume_title, content_html "
+            "FROM chapters WHERE book_id = ? ORDER BY chapter_order ASC",
+            (book_id,),
+        ).fetchall()
+        assert [r["title"] for r in rows] == [
+            "Chapter 1: Awakening",
+            "Chapter 2: The Road",
+            "Chapter 3: The Forest",
+            "Chapter 4: The Castle",
+            "Chapter 5: The Return",
+            "Chapter 6: Aftermath",
+        ]
+        assert [r["chapter_order"] for r in rows] == [1, 2, 3, 4, 5, 6]
+        # Ch 1 kept original content
+        assert "Original Ch 1 content" in rows[0]["content_html"]
+        # Ch 2, 3, 4 are stub-protected (downloaded=1, removed_upstream=1) and tagged Book 1
+        for r in rows[1:4]:
+            assert r["downloaded"] == 1
+            assert r["removed_upstream"] == 1
+            assert r["volume_title"] == "Book 1"
+            assert "restored from old EPUB" in r["content_html"]
+        # Ch 5 was filled
+        assert rows[4]["downloaded"] == 1
+        assert "filled from old EPUB" in rows[4]["content_html"]
+
+
+
 
 
 

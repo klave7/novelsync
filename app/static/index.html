@@ -875,6 +875,75 @@
     </div>
   </div>
 
+  <!-- IMPORT EPUB MODAL -->
+  <div id="importEpubModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="importEpubModalTitle">
+    <div class="modal-backdrop" data-close-modal="importEpubModal"></div>
+    <div class="modal-content modal-lg card">
+      <div class="modal-header">
+        <div>
+          <h3 id="importEpubModalTitle">Import Chapters from Old EPUB</h3>
+          <div id="importEpubSubtitle" class="help-text">
+            Upload a previously downloaded .epub (e.g. before the book was stubbed) to restore missing chapters into your stub-protected archive.
+          </div>
+        </div>
+        <button class="icon-btn" data-close-modal="importEpubModal" aria-label="Close">✕</button>
+      </div>
+
+      <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:12px;">
+        <input type="file" id="importEpubFileInput" accept=".epub" style="flex:1; min-width:220px;" />
+        <button type="button" class="btn btn-secondary btn-sm" id="analyzeEpubBtn">Analyze EPUB</button>
+      </div>
+
+      <div id="importEpubStatus" class="help-text hidden" style="margin-bottom:10px;"></div>
+
+      <div id="importEpubPreviewSection" class="hidden">
+        <div id="importEpubSummaryBadges" class="badge-row" style="margin-bottom:10px;"></div>
+
+        <div class="form-grid-2" style="margin-bottom:10px;">
+          <div class="form-group" style="margin-bottom:0;">
+            <label for="importEpubPlacement">Placement for Unmatched Chapters</label>
+            <select id="importEpubPlacement">
+              <option value="smart">Smart (between matched anchors / before if earlier)</option>
+              <option value="before">Insert before existing chapters</option>
+              <option value="after">Append after existing chapters</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label for="importEpubVolumeLabel">Book / Volume Label (optional)</label>
+            <input type="text" id="importEpubVolumeLabel" placeholder="e.g. Book 1 (auto-detected if present)" />
+          </div>
+        </div>
+
+        <div style="display:flex; gap:16px; flex-wrap:wrap; margin-bottom:10px;">
+          <label class="form-check" style="margin:0;">
+            <input type="checkbox" id="importEpubOverwrite" />
+            <span>Overwrite already-downloaded matching chapters</span>
+          </label>
+          <label class="form-check" style="margin:0;">
+            <input type="checkbox" id="importEpubRebuild" checked />
+            <span>Rebuild EPUB after import</span>
+          </label>
+        </div>
+
+        <div class="bulk-bar" style="margin-bottom:8px;">
+          <span id="importEpubSelectionInfo">0 selected</span>
+          <div class="bulk-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="importEpubSelectRecommendedBtn">Select New &amp; Missing</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="importEpubSelectAllBtn">Select All</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="importEpubClearBtn">Clear</button>
+          </div>
+        </div>
+
+        <div id="importEpubChapterList" style="max-height:42vh; overflow-y:auto; display:flex; flex-direction:column; gap:6px;"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-modal="importEpubModal">Cancel</button>
+        <button type="button" class="btn btn-primary" id="confirmImportEpubBtn" disabled>Import Selected</button>
+      </div>
+    </div>
+  </div>
+
   <!-- DELETE BOOK MODAL -->
   <div id="deleteBookModal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-backdrop" data-close-modal="deleteBookModal"></div>

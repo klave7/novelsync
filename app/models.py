@@ -58,3 +58,13 @@ class CustomParserImportRequest(BaseModel):
 
 class CleanLibraryRequest(BaseModel):
     paths: List[str] = Field(default_factory=list)
+
+
+class ImportEpubCommitRequest(BaseModel):
+    import_token: str = Field(..., min_length=8)
+    selected_indices: List[int] = Field(default_factory=list)
+    placement: str = "smart"  # smart | before | after
+    volume_label: str = ""
+    overwrite_existing: bool = False
+    rebuild_epub: bool = True
+    filename: str = ""
