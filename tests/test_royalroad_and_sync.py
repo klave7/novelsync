@@ -1733,6 +1733,45 @@ def test_series_index_matches_book_number_across_title_formats(tmp_path):
             assert f'property="group-position">{expected_idx}<' in opf
 
 
+def test_paginated_toc_fetcher_applies_request_delay(monkeypatch):
+    import asyncio
+    import app.sync_engine as sync_engine
+    from app.parsers.scribblehub import ScribbleHubParser
+
+    sleeps = []
+    fetched = []
+
+    async def fake_sleep(sec):
+        sleeps.append(sec)
+
+    async def fake_fetch_html(_client, url):
+        fetched.append(url)
+        if "toc=2" in url:
+            return 200, '<a class="toc_a" href="/read/1-test/chapter/101/">Ch 1</a>'
+        return 404, ""
+
+    monkeypatch.setattr(sync_engine.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(sync_engine, "fetch_html", fake_fetch_html)
+
+    page1_html = """
+    <html><body>
+      <div class="fic_title">Test SH</div>
+      <span class="cnt_toc">2</span>
+      <a class="toc_a" href="/read/1-test/chapter/102/">Ch 2</a>
+    </body></html>
+    """
+    paced = sync_engine._make_paced_toc_fetcher(None, 1200)
+    chapters = asyncio.run(
+        ScribbleHubParser().fetch_additional_chapters(
+            page1_html, "https://www.scribblehub.com/series/1/test/", paced
+        )
+    )
+    assert len(chapters) == 2
+    assert fetched == ["https://www.scribblehub.com/series/1/test/?toc=2"]
+    assert sleeps == [1.2]
+
+
+
 
 
 

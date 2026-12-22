@@ -612,6 +612,18 @@ def rebuild_book_epub(
     return epub_path
 
 
+def _make_paced_toc_fetcher(client: httpx.AsyncClient, delay_ms: int):
+    """Wrap fetch_html with polite request_delay_ms pacing between paginated TOC requests."""
+    delay_sec = max(0.0, delay_ms / 1000.0)
+
+    async def _paced_fetch(target_url: str) -> Tuple[int, str]:
+        if delay_sec > 0:
+            await asyncio.sleep(delay_sec)
+        return await fetch_html(client, target_url)
+
+    return _paced_fetch
+
+
 async def add_book_from_url(
     url: str,
     auto_sync: bool = True,
@@ -647,11 +659,16 @@ async def add_book_from_url(
         if status >= 400:
             raise RuntimeError(f"Failed to fetch book page (HTTP {status}).")
 
+        try:
+            toc_delay_ms = max(0, int(settings.get("request_delay_ms", "1200")))
+        except ValueError:
+            toc_delay_ms = 1200
+
         meta = parser.parse_book_page(html_text, normalized_url)
         extra_chapters = await parser.fetch_additional_chapters(
             html_text,
             normalized_url,
-            lambda u: fetch_html(client, u),
+            _make_paced_toc_fetcher(client, toc_delay_ms),
         )
         if extra_chapters:
             meta.chapters = extra_chapters
@@ -991,11 +1008,16 @@ async def _run_sync_book_locked(
                 if status >= 400:
                     raise RuntimeError(f"Failed to fetch book page (HTTP {status}).")
 
+                try:
+                    toc_delay_ms = max(0, int(effective.get("request_delay_ms", "1200")))
+                except ValueError:
+                    toc_delay_ms = 1200
+
                 meta = parser.parse_book_page(html_text, book["source_url"])
                 extra_chapters = await parser.fetch_additional_chapters(
                     html_text,
                     book["source_url"],
-                    lambda u: fetch_html(client, u),
+                    _make_paced_toc_fetcher(client, toc_delay_ms),
                 )
                 if extra_chapters:
                     meta.chapters = extra_chapters
