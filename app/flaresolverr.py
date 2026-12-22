@@ -58,6 +58,13 @@ class FlareSolverrPausedError(BotProtectionError):
     """Raised instead of calling FlareSolverr while the circuit breaker is open."""
 
 
+class DomainBlockedError(BotProtectionError):
+    """Cloudflare is blocking / rate-limiting this site's requests from our IP (not a FlareSolverr fault)."""
+
+
+_BLOCK_RE = re.compile(r"blocked|banned|rate.?limit|access denied", re.IGNORECASE)
+
+
 def _int_setting(settings: Dict[str, str], key: str, default: int, lo: int, hi: int) -> int:
     try:
         value = int(float(str(settings.get(key, default)).strip()))
@@ -124,6 +131,8 @@ class FlareSolverrManager:
         self.max_retries = 3
         self.failure_threshold = 3
         self.pause_minutes = 15
+        self.min_interval_ms = 1000
+        self.block_cooldown_minutes = 10
         # Restart hook is opt-in and ENV-ONLY on purpose: the Settings API is unauthenticated,
         # so a command stored there would be remote code execution.
         self.restart_enabled = os.environ.get("FLARESOLVERR_RESTART_ENABLED", "false").lower() == "true"
@@ -135,6 +144,8 @@ class FlareSolverrManager:
         self._clearance: Dict[str, _Clearance] = {}
         self._needs_solver: Set[str] = set()  # domains known to challenge plain requests
         self._replay_blocked_until: Dict[str, float] = {}
+        self._blocked_until: Dict[str, float] = {}  # per-domain Cloudflare block cooldown
+        self._last_request: Dict[str, float] = {}  # per-domain pacing
         self._consecutive_failures = 0
         self._paused_until = 0.0
         self._last_restart = 0.0
@@ -158,6 +169,7 @@ class FlareSolverrManager:
             self._clearance.clear()
             self._needs_solver.clear()
             self._replay_blocked_until.clear()
+            self._blocked_until.clear()
             self._consecutive_failures = 0
             self._paused_until = 0.0
         self.timeout_ms = _int_setting(settings, "flaresolverr_timeout_ms", 120000, 10000, 600000)
@@ -166,6 +178,8 @@ class FlareSolverrManager:
         self.max_retries = _int_setting(settings, "flaresolverr_max_retries", 3, 1, 10)
         self.failure_threshold = _int_setting(settings, "flaresolverr_failure_threshold", 3, 1, 50)
         self.pause_minutes = _int_setting(settings, "flaresolverr_pause_minutes", 15, 1, 1440)
+        self.min_interval_ms = _int_setting(settings, "flaresolverr_min_interval_ms", 1000, 0, 60000)
+        self.block_cooldown_minutes = _int_setting(settings, "flaresolverr_block_cooldown_minutes", 10, 1, 1440)
 
     def _semaphore(self) -> asyncio.Semaphore:
         # Keyed by running loop so it is also safe across multiple event loops (tests).
@@ -370,6 +384,9 @@ class FlareSolverrManager:
     async def fetch(self, client: httpx.AsyncClient, url: str) -> Tuple[int, str]:
         """Return (status, html), touching FlareSolverr only when strictly necessary."""
         domain = (urlparse(url).hostname or "").lower()
+        self._raise_if_blocked(domain)
+        if domain in self._needs_solver:
+            await self._throttle(domain)  # Cloudflare-protected sites rate-limit bursts (e.g. TOC paging)
         clearance = self._valid_clearance(domain)
 
         if clearance:
@@ -399,6 +416,32 @@ class FlareSolverrManager:
             log.info("%s challenged a plain request (HTTP %s); will use FlareSolverr", domain, status)
 
         return await self._solve(url, domain)
+
+    def _raise_if_blocked(self, domain: str) -> None:
+        until = self._blocked_until.get(domain, 0)
+        if until > _now():
+            mins = int((until - _now()) / 60) + 1
+            raise DomainBlockedError(
+                f"Cloudflare is blocking/rate-limiting requests to {domain} from this IP; "
+                f"backing off for ~{mins} more min (not hammering it). Open the site in a browser to check."
+            )
+        self._blocked_until.pop(domain, None)
+
+    def _block_domain(self, domain: str, reason: str) -> None:
+        self._blocked_until[domain] = _now() + self.block_cooldown_minutes * 60
+        self._clearance.pop(domain, None)
+        msg = (
+            f"{domain} is blocking this IP ({reason}). Backing off {self.block_cooldown_minutes} min. "
+            "This is Cloudflare rate-limiting/banning, not a FlareSolverr fault; other sites are unaffected."
+        )
+        log.error(msg)
+        self._db_log(msg, "error")
+
+    async def _throttle(self, domain: str) -> None:
+        wait = self.min_interval_ms / 1000.0 - (time.monotonic() - self._last_request.get(domain, 0.0))
+        if wait > 0:
+            await asyncio.sleep(wait)
+        self._last_request[domain] = time.monotonic()
 
     def _valid_clearance(self, domain: str) -> Optional[_Clearance]:
         if self._replay_blocked_until.get(domain, 0) > _now():
@@ -454,6 +497,12 @@ class FlareSolverrManager:
                     self._store_clearance(domain, solution)
                     return int(solution.get("status", 200)), solution.get("response", "")
                 last_error = str(data.get("message") or "unknown error")
+                if _BLOCK_RE.search(last_error):
+                    # Instant "Cloudflare has blocked this request" = IP/site block, not a dead
+                    # browser. Retrying with fresh sessions only digs the hole deeper.
+                    self._block_domain(domain, last_error.strip()[:160])
+                    await scope.recycle()
+                    raise DomainBlockedError(f"FlareSolverr: {last_error}")
             except (httpx.HTTPError, RuntimeError) as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
 

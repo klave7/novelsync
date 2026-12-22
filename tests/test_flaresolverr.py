@@ -180,3 +180,38 @@ def test_fetch_html_uses_flaresolverr_when_configured(monkeypatch):
         se.apply_flaresolverr_setting({"flaresolverr_url": ""})
     assert (status, text) == (200, "<html>solved</html>")
     assert env.cmds() == ["sessions.create", "request.get", "sessions.destroy"]
+
+
+def test_block_response_backs_off_domain_without_tripping_global_breaker(monkeypatch):
+    env = FakeEnv(monkeypatch)
+    real_handle = env.handle
+
+    def handle(request):
+        if request.url.host == "flaresolverr" and request.method == "POST":
+            body = json.loads(request.content)
+            if body["cmd"] == "request.get":
+                env.fs_calls.append((body["cmd"], body.get("session")))
+                return httpx.Response(
+                    500,
+                    json={"status": "error", "message": "Error solving the challenge. Cloudflare has blocked this request."},
+                )
+        return real_handle(request)
+
+    env.handle = handle
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)))
+    mgr = make_manager(flaresolverr_min_interval_ms="0")
+
+    async def go():
+        with pytest.raises(fs.DomainBlockedError):
+            await mgr.fetch(httpx.AsyncClient(), SITE)
+        n = len(env.fs_calls)
+        with pytest.raises(fs.DomainBlockedError):  # cooldown: no new traffic of any kind
+            await mgr.fetch(httpx.AsyncClient(), SITE)
+        assert len(env.fs_calls) == n
+        # A different site is unaffected and the global breaker is closed.
+        assert not mgr.is_paused()
+        mgr._raise_if_blocked("www.scribblehub.com")
+
+    asyncio.run(go())
+    assert env.cmds().count("request.get") == 1  # no retry hammering
+    assert env.cmds()[-1] == "sessions.destroy"

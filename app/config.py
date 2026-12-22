@@ -76,6 +76,8 @@ DEFAULT_SETTINGS = {
     "flaresolverr_max_retries": "3",  # attempts per solve (new session + exponential backoff)
     "flaresolverr_failure_threshold": "3",  # consecutive failures before pausing
     "flaresolverr_pause_minutes": "15",  # how long to pause after hitting the threshold
+    "flaresolverr_min_interval_ms": "1000",  # min gap between requests to a Cloudflare-protected domain
+    "flaresolverr_block_cooldown_minutes": "10",  # back-off after Cloudflare blocks/rate-limits a domain
     "user_agent": (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "

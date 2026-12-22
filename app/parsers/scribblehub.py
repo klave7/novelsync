@@ -115,6 +115,8 @@ class ScribbleHubParser(BaseParser):
         while len(chapters) < num_chapters and page_idx <= 200:
             toc_url = f"{base_url}?toc={page_idx}"
             status, page_html = await fetcher(toc_url)
+            # A rate-limit/block mid-pagination must fail loudly, not save a truncated chapter list.
+            self.check_bot_protection(page_html, status)
             if status >= 400:
                 break
             page_soup = BeautifulSoup(page_html, "lxml")

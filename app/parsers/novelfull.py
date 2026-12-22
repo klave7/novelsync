@@ -176,6 +176,8 @@ class NovelFullParser(BaseParser):
                 query = urlencode({"page": i, "per-page": 50})
             toc_url = urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", query, ""))
             status, page_html = await fetcher(toc_url)
+            # A rate-limit/block mid-pagination must fail loudly, not save a truncated chapter list.
+            self.check_bot_protection(page_html, status)
             if status >= 400:
                 break
             page_soup = BeautifulSoup(page_html, "lxml")

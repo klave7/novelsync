@@ -1779,3 +1779,24 @@ def test_paginated_toc_fetcher_applies_request_delay(monkeypatch):
 
 
 
+
+
+def test_scribblehub_toc_pagination_fails_loudly_when_rate_limited():
+    import asyncio
+
+    from app.parsers import registry
+
+    sh = registry.get_parser_for_url("https://www.scribblehub.com/series/1/test/")
+    page1 = (
+        '<span class="cnt_toc">30</span>'
+        + "".join(
+            f'<a class="toc_a" href="https://www.scribblehub.com/read/1-test/chapter/{i}/">Ch {i}</a>'
+            for i in range(1, 16)
+        )
+    )
+
+    async def fetcher(url):
+        return 429, "Too Many Requests"
+
+    with pytest.raises(BotProtectionError):
+        asyncio.run(sh.fetch_additional_chapters(page1, "https://www.scribblehub.com/series/1/test/", fetcher))
