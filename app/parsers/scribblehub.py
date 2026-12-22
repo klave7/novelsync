@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import re
 from typing import Dict, List, Optional
 from urllib.parse import urljoin, urlparse, urlunparse
@@ -17,6 +18,82 @@ from app.parsers.base import (
 )
 
 SH_CHAPTER_ID_RE = re.compile(r"/chapter/(\d+)", re.IGNORECASE)
+RELATIVE_AGE_RE = re.compile(
+    r"^\s*(\d+)\s+(second|sec|s|minute|min|m|hour|hr|h|day|d|week|wk|w|month|mo|year|yr|y)s?\s+ago\s*$",
+    re.IGNORECASE,
+)
+
+
+def _parse_sh_date(raw: str, now: Optional[datetime] = None) -> str:
+    """Parse a ScribbleHub TOC date string (title attr or text) into ISO-8601 UTC."""
+    text = collapse_ws(raw)
+    if not text:
+        return ""
+
+    # Already ISO-8601 (e.g. 2025-11-18T16:15:00Z or 2025-11-18)
+    try:
+        iso_cand = re.sub(r"\.(\d{6})\d+", r".\1", text.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(iso_cand)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        pass
+
+    # Standard ScribbleHub title & display formats
+    # e.g. "Dec 21, 2026 04:15 PM", "Dec 21, 2026 16:15", "Dec 21, 2026", "December 21, 2026"
+    for fmt in (
+        "%b %d, %Y %I:%M %p",
+        "%b %d, %Y %I:%M:%S %p",
+        "%B %d, %Y %I:%M %p",
+        "%B %d, %Y %I:%M:%S %p",
+        "%b %d, %Y %H:%M",
+        "%b %d, %Y %H:%M:%S",
+        "%B %d, %Y %H:%M",
+        "%b %d, %Y",
+        "%B %d, %Y",
+        "%d %b %Y",
+        "%d %B %Y",
+        "%Y/%m/%d %H:%M",
+        "%Y/%m/%d",
+    ):
+        try:
+            dt = datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+            return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            continue
+
+    # Relative age fallback (e.g. "2 hours ago", "3 days ago", "yesterday", "just now")
+    ref_now = now or datetime.now(timezone.utc)
+    low = text.lower()
+    if low in ("just now", "today"):
+        return ref_now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if low == "yesterday":
+        return (ref_now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    m = RELATIVE_AGE_RE.match(text)
+    if m:
+        qty = int(m.group(1))
+        unit = m.group(2).lower()
+        if unit in ("second", "sec", "s"):
+            delta = timedelta(seconds=qty)
+        elif unit in ("minute", "min", "m"):
+            delta = timedelta(minutes=qty)
+        elif unit in ("hour", "hr", "h"):
+            delta = timedelta(hours=qty)
+        elif unit in ("day", "d"):
+            delta = timedelta(days=qty)
+        elif unit in ("week", "wk", "w"):
+            delta = timedelta(weeks=qty)
+        elif unit in ("month", "mo"):
+            delta = timedelta(days=qty * 30)
+        else:
+            delta = timedelta(days=qty * 365)
+        return (ref_now - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return ""
 
 
 class ScribbleHubParser(BaseParser):
@@ -37,11 +114,34 @@ class ScribbleHubParser(BaseParser):
         for a in soup.select("a.toc_a[href]"):
             href = urljoin(base_url, a["href"].strip())
             m = SH_CHAPTER_ID_RE.search(href)
+
+            published_at = ""
+            row = a.find_parent("li") or a.parent
+            if row is not None:
+                date_el = (
+                    row.select_one("span.fic_date_pub")
+                    or row.select_one("time[datetime]")
+                    or row.select_one("time")
+                    or row.select_one(".toc_date, .chapter-date")
+                )
+                if date_el is not None:
+                    for cand in (
+                        date_el.get("datetime"),
+                        date_el.get("title"),
+                        date_el.get_text(" "),
+                    ):
+                        if cand:
+                            parsed = _parse_sh_date(str(cand))
+                            if parsed:
+                                published_at = parsed
+                                break
+
             chapters.append(
                 ChapterRef(
                     source_url=href,
                     title=collapse_ws(a.get_text()) or "Untitled Chapter",
                     remote_id=m.group(1) if m else "",
+                    published_at=published_at,
                 )
             )
         return chapters

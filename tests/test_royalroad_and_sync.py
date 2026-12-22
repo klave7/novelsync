@@ -1771,6 +1771,46 @@ def test_paginated_toc_fetcher_applies_request_delay(monkeypatch):
     assert sleeps == [1.2]
 
 
+def test_scribblehub_extracts_chapter_published_dates():
+    from datetime import datetime, timezone
+    from app.parsers.scribblehub import ScribbleHubParser, _parse_sh_date
+
+    sh_html = """
+    <html><body>
+      <div class="fic_title">A Soldier's Life</div>
+      <span class="auth_name_fic">Always RollsAOne</span>
+      <ol class="toc_ol">
+        <li class="toc_w" order="3">
+          <a class="toc_a" href="https://www.scribblehub.com/read/627628-a-soldiers-life/chapter/300/">Chapter 3</a>
+          <span class="fic_date_pub" title="Dec 21, 2026 04:15 PM">2 hours ago</span>
+        </li>
+        <li class="toc_w" order="2">
+          <a class="toc_a" href="https://www.scribblehub.com/read/627628-a-soldiers-life/chapter/200/">Chapter 2</a>
+          <span class="fic_date_pub">Dec 18, 2026</span>
+        </li>
+        <li class="toc_w" order="1">
+          <a class="toc_a" href="https://www.scribblehub.com/read/627628-a-soldiers-life/chapter/100/">Chapter 1</a>
+          <span class="fic_date_pub">3 days ago</span>
+        </li>
+      </ol>
+    </body></html>
+    """
+    meta = ScribbleHubParser().parse_book_page(
+        sh_html, "https://www.scribblehub.com/series/627628/a-soldiers-life/"
+    )
+    # Reversed into reading order (Ch 1, Ch 2, Ch 3)
+    assert [c.title for c in meta.chapters] == ["Chapter 1", "Chapter 2", "Chapter 3"]
+    assert meta.chapters[2].published_at == "2026-12-21T16:15:00Z"
+    assert meta.chapters[1].published_at == "2026-12-18T00:00:00Z"
+    assert meta.chapters[0].published_at.endswith("Z")
+
+    ref_now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    assert _parse_sh_date("3 days ago", now=ref_now) == "2026-12-19T12:00:00Z"
+    assert _parse_sh_date("2 hours ago", now=ref_now) == "2026-12-22T10:00:00Z"
+    assert _parse_sh_date("Yesterday", now=ref_now) == "2026-12-21T12:00:00Z"
+
+
+
 
 
 
