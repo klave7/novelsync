@@ -1948,6 +1948,74 @@ def test_import_old_epub_preview_and_commit_restores_stubbed_chapters(tmp_path, 
         assert "filled from old EPUB" in rows[4]["content_html"]
 
 
+def test_epub_importer_content_fingerprinting_handles_renames_and_resets():
+    from app.epub_importer import ExtractedEpubChapter, match_epub_chapters
+
+    village_text = (
+        "<p>Alden woke before dawn in the quiet northern village where frost clung to every thatched roof. "
+        "The baker was already stoking the stone ovens while horses stamped in the muddy square outside. "
+        "He pulled on his wool cloak, checked the silver compass his grandmother had left him before vanishing, "
+        "and stepped onto the creaking porch to watch the pale orange sun climb over the pine ridge. "
+        "Everyone in Oakhaven believed the border road had been sealed for a century, yet fresh wagon tracks "
+        "now cut straight through the frozen meadow toward the ruined watchtower above the river bend. "
+        "If the scouts had returned early from the highlands, the council would ring the bronze bell before noon.</p>"
+    )
+    dungeon_text = (
+        "<p>Captain Sera raised her glowing sapphire lantern as the obsidian vault doors slid apart with a thunderous groan. "
+        "Beneath the sunken citadel, crystalline conduits pulsed with violet lightning that hummed against her steel breastplate. "
+        "Three automatons forged from brass and starlight stepped forward from the alcoves, their halberds humming in unison. "
+        "She signaled the vanguard to form a crescent shield wall while the arcanist traced a warding sigil in the dust. "
+        "The second expedition had lost half its mages in this exact corridor, and nobody intended to repeat that mistake. "
+        "With a sharp whistle, Sera unleashed a volley of thunderbolts down the marble steps toward the mechanical guardians.</p>"
+    )
+
+    existing = [
+        {
+            "id": 10,
+            "title": "Prologue",
+            "chapter_order": 1,
+            "downloaded": 1,
+            "content_html": village_text,
+        },
+        {
+            "id": 11,
+            "title": "Chapter 1",
+            "chapter_order": 2,
+            "downloaded": 1,
+            "content_html": village_text.replace("Alden", "Marcus"),
+        },
+    ]
+
+    incoming = [
+        # 1. Completely different title ("The Beginning"), same story text + extra author note -> caught as duplicate!
+        ExtractedEpubChapter(
+            index=0,
+            title="The Beginning",
+            content_html=village_text + "<p>Author Note: Thanks for reading on Patreon!</p>",
+            word_count=125,
+            source_href="ch0.xhtml",
+        ),
+        # 2. Generic title "Chapter 1" (from Book 2 reset), completely different story text -> NOT a duplicate!
+        ExtractedEpubChapter(
+            index=1,
+            title="Chapter 1",
+            content_html=dungeon_text,
+            word_count=115,
+            source_href="ch1.xhtml",
+        ),
+    ]
+
+    entries, _ = match_epub_chapters(incoming, existing)
+    assert entries[0]["action"] == "skip"
+    assert entries[0]["matched_chapter_id"] == 10
+    assert "content" in entries[0]["match_reason"].lower()
+
+    assert entries[1]["action"] == "insert"
+    assert entries[1]["matched_chapter_id"] is None
+    assert entries[1]["selected"] is True
+
+
+
 
 
 

@@ -1,11 +1,12 @@
 import difflib
 import hashlib
+import html as html_lib
 import re
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from bs4 import BeautifulSoup
 from ebooklib import ITEM_DOCUMENT, epub
@@ -200,19 +201,68 @@ def get_staged_epub_path(token: str) -> Optional[Path]:
     return p if p.is_file() else None
 
 
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+GENERIC_CHAPTER_TITLE_RE = re.compile(
+    r"^(?:(?:chapter|ch|chap|episode|ep|part|pt)\s*)?"
+    r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|i|ii|iii|iv|v|vi|vii|viii|ix|x)$"
+    r"|^(?:prologue|epilogue|interlude|afterword|preface|introduction)$",
+    re.IGNORECASE,
+)
+
+
+def _extract_normalized_words(html_str: str) -> List[str]:
+    if not html_str:
+        return []
+    text = html_lib.unescape(HTML_TAG_RE.sub(" ", html_str))
+    cleaned = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    return cleaned.split() if cleaned else []
+
+
+def _content_sha1(words: Sequence[str]) -> str:
+    if len(words) < 25:
+        return ""
+    return hashlib.sha1(" ".join(words).encode("utf-8")).hexdigest()
+
+
+def _build_shingles(words: Sequence[str], size: int = 8, max_shingles: int = 80) -> Set[str]:
+    n = len(words)
+    if n < size:
+        return set()
+    total_windows = n - size + 1
+    step = max(1, total_windows // max_shingles)
+    return {" ".join(words[i : i + size]) for i in range(0, total_windows, step)}
+
+
+def _is_generic_chapter_title(title: str) -> bool:
+    nt = _normalize_title(title)
+    return bool(nt and GENERIC_CHAPTER_TITLE_RE.match(nt))
+
+
 def match_epub_chapters(
     epub_chapters: Sequence[ExtractedEpubChapter],
     existing_chapters: Sequence[Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], str]:
     """
     Match extracted EPUB chapters against existing DB chapters for a book.
+    Combines text-content fingerprinting (catches renamed duplicates and prevents false
+    matches when books reset chapter numbering like Book 1 Ch 1 vs Book 2 Ch 1) with
+    normalized title, chapter number, and fuzzy title matching.
     Returns (match_entries, suggested_placement) where suggested_placement is 'smart', 'before', or 'after'.
     """
     by_norm_title: Dict[str, List[Dict[str, Any]]] = {}
     by_ch_num: Dict[int, List[Dict[str, Any]]] = {}
     existing_norm_pairs: List[Tuple[str, Dict[str, Any]]] = []
+    by_id: Dict[int, Dict[str, Any]] = {}
+
+    # Content-fingerprint indexes for existing downloaded chapters
+    by_content_hash: Dict[str, List[Dict[str, Any]]] = {}
+    shingle_index: Dict[str, Set[int]] = {}
+    existing_shingles: Dict[int, Set[str]] = {}
+    existing_word_counts: Dict[int, int] = {}
 
     for ch in existing_chapters:
+        cid = int(ch["id"])
+        by_id[cid] = ch
         nt = _normalize_title(ch.get("title") or "")
         if nt:
             by_norm_title.setdefault(nt, []).append(ch)
@@ -221,30 +271,91 @@ def match_epub_chapters(
         if cnum is not None:
             by_ch_num.setdefault(cnum, []).append(ch)
 
-    used_existing_ids = set()
+        if ch.get("downloaded") and ch.get("content_html"):
+            words = _extract_normalized_words(ch.get("content_html") or "")
+            existing_word_counts[cid] = len(words)
+            chash = _content_sha1(words)
+            if chash:
+                by_content_hash.setdefault(chash, []).append(ch)
+            shingles = _build_shingles(words)
+            if shingles:
+                existing_shingles[cid] = shingles
+                for sh in shingles:
+                    shingle_index.setdefault(sh, set()).add(cid)
+
+    used_existing_ids: Set[int] = set()
     entries: List[Dict[str, Any]] = []
+
+    def _has_contradictory_content(
+        ep_words_len: int,
+        ep_shingles: Set[str],
+        cand: Dict[str, Any],
+    ) -> bool:
+        """Return True if both chapters have substantial text (>= 80 words) with zero overlap."""
+        cid = int(cand["id"])
+        if not cand.get("downloaded"):
+            return False
+        ex_len = existing_word_counts.get(cid, 0)
+        if ep_words_len < 80 or ex_len < 80:
+            return False
+        ex_sh = existing_shingles.get(cid)
+        if not ep_shingles or not ex_sh:
+            return False
+        return len(ep_shingles & ex_sh) == 0
 
     for ep in epub_chapters:
         nt = _normalize_title(ep.title)
+        ep_words = _extract_normalized_words(ep.content_html)
+        ep_words_len = len(ep_words)
+        ep_hash = _content_sha1(ep_words)
+        ep_shingles = _build_shingles(ep_words)
+        ep_is_generic = _is_generic_chapter_title(ep.title)
+
         matched: Optional[Dict[str, Any]] = None
         match_reason = ""
 
-        # 1. Exact normalized title match
-        if nt and nt in by_norm_title:
-            for cand in by_norm_title[nt]:
+        # 0a. Exact normalized text content match (catches duplicates even if renamed)
+        if ep_hash and ep_hash in by_content_hash:
+            for cand in by_content_hash[ep_hash]:
                 if cand["id"] not in used_existing_ids:
                     matched = cand
-                    match_reason = "Exact title match"
+                    match_reason = "Identical text content"
                     break
 
-        # 2. Unique chapter number match
+        # 0b. High-overlap text shingle match (catches renamed duplicates even with minor edits / author notes)
+        if matched is None and len(ep_shingles) >= 5:
+            hit_counts: Dict[int, int] = {}
+            for sh in ep_shingles:
+                for cid in shingle_index.get(sh, ()):
+                    if cid not in used_existing_ids:
+                        hit_counts[cid] = hit_counts.get(cid, 0) + 1
+            if hit_counts:
+                best_cid, best_hits = max(hit_counts.items(), key=lambda kv: kv[1])
+                denom = max(1, min(len(ep_shingles), len(existing_shingles.get(best_cid, ()))))
+                if best_hits >= 3 and (best_hits / denom) >= 0.20:
+                    matched = by_id[best_cid]
+                    match_reason = "Matching text content"
+
+        # 1. Exact normalized title match (guarded against generic reset titles with totally different text)
+        if matched is None and nt and nt in by_norm_title:
+            for cand in by_norm_title[nt]:
+                if cand["id"] in used_existing_ids:
+                    continue
+                if ep_is_generic and _has_contradictory_content(ep_words_len, ep_shingles, cand):
+                    continue
+                matched = cand
+                match_reason = "Exact title match"
+                break
+
+        # 2. Unique chapter number match (guarded against per-book number resets with totally different text)
         if matched is None:
             ep_num = extract_chapter_number(ep.title)
             if ep_num is not None and len(by_ch_num.get(ep_num, [])) == 1:
                 cand = by_ch_num[ep_num][0]
                 if cand["id"] not in used_existing_ids:
-                    matched = cand
-                    match_reason = f"Chapter #{ep_num} match"
+                    if not _has_contradictory_content(ep_words_len, ep_shingles, cand):
+                        matched = cand
+                        match_reason = f"Chapter #{ep_num} match"
 
         # 3. High-confidence fuzzy title match (>= 0.86)
         if matched is None and nt and len(nt) >= 6:
@@ -252,6 +363,8 @@ def match_epub_chapters(
             best_cand: Optional[Dict[str, Any]] = None
             for ex_nt, cand in existing_norm_pairs:
                 if cand["id"] in used_existing_ids:
+                    continue
+                if ep_is_generic and _has_contradictory_content(ep_words_len, ep_shingles, cand):
                     continue
                 ratio = difflib.SequenceMatcher(None, nt, ex_nt).ratio()
                 if ratio > best_ratio:
@@ -328,7 +441,7 @@ def preview_epub_import(
         if not book_row:
             raise ValueError("Book not found")
         existing_rows = conn.execute(
-            "SELECT id, title, volume_title, chapter_order, downloaded, ignored, removed_upstream "
+            "SELECT id, title, volume_title, chapter_order, content_html, downloaded, ignored, removed_upstream "
             "FROM chapters WHERE book_id = ? ORDER BY chapter_order ASC, id ASC",
             (book_id,),
         ).fetchall()
@@ -389,7 +502,7 @@ def commit_epub_import(
             raise ValueError("Book not found")
         book = dict(book_row)
         existing_rows = conn.execute(
-            "SELECT id, title, volume_title, chapter_order, downloaded, ignored, removed_upstream "
+            "SELECT id, title, volume_title, chapter_order, content_html, downloaded, ignored, removed_upstream "
             "FROM chapters WHERE book_id = ? ORDER BY chapter_order ASC, id ASC",
             (book_id,),
         ).fetchall()
